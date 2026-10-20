@@ -4,15 +4,15 @@
 
 ## Current status
 
-The service supports real GPIO on Linux through libgpiod 2.x and a file-backed mock backend:
+The service supports GPIO on Linux through libgpiod 2.x:
 
 - Load TOML (positional path, `GPIOJSONSVC_CONFIG`, or `gpiojsonsvc.toml`)
-- Use the real backend by default on Linux, or select the mock with `--mock` (optionally `GPIOJSONSVC_MOCK_LOG` to append chip XML dumps after writes)
+- Use real GPIO chip devices, including the standard Linux gpio-sim driver for development
 - Accept clients on `service.socket`
 - Handle `init`, `query`, `get`, and `set` (immediate and stepped) per connection
 - Emit trigger `event` messages for configured trigger pins
 
-The real backend is implemented in `src/gpio/sys/`. Startup checks that each distinct mapped device is a GPIO chip; line availability and access are checked when queried or requested.
+The GPIO facade in `src/gpio/` handles chip grouping, batches, metadata, and events. Startup opens each configured chip and checks mapped line bounds before binding the socket. Acquisition can still fail later if a line is busy or permissions change.
 
 ## Configuration
 
@@ -22,7 +22,7 @@ Discovery order:
 2. environment variable `GPIOJSONSVC_CONFIG`
 3. `gpiojsonsvc.toml` in the process working directory
 
-The file holds service settings and a portable `[pins.gpiod]` map. Backend selection is a CLI flag, not a TOML field. Each mapped `device` is interpreted by the selected backend: a one-chip XML path in mock mode, a GPIO chip device path (for example `/dev/gpiochip0`) in real mode.
+The file holds service settings and an exact `[pins.gpiod]` map. Each `device` is a GPIO chip device path, for example `/dev/gpiochip0`. For local simulation, use the stable paths prepared by `tools/gpio_sim_dev.py`; see `assets/mock/config.toml`.
 
 ```toml
 [service]
@@ -30,8 +30,8 @@ socket = "/tmp/gpiojsonsvc.sock"
 gpio-consumer = "svc_{id}"
 
 [pins.gpiod]
-"gpiochip0:7" = { id = 7, device = "/path/to/gpiochip0.xml", line = 7 }
-"GPIO1_B5" = { id = 26, device = "/path/to/gpiochip1.xml", line = 13 }
+"gpiochip0:7" = { id = 7, device = "/dev/gpiochip0", line = 7 }
+"GPIO1_B5" = { id = 26, device = "/dev/gpiochip1", line = 13 }
 ```
 
 Rules:
@@ -44,22 +44,20 @@ Rules:
 - Several pin strings may share one `device` and different `line` values.
 - `service.gpio-consumer` is the libgpiod request consumer for every chip request owned by a session. When omitted, it defaults to `svc_{id}`. At most one `{id}` placeholder may appear; it is replaced with that session's monotonically increasing reactor `session_id`. Allowed characters are ASCII letters, digits, `-`, and `_`, plus that exact `{id}` placeholder. The value must be non-empty and at most 12 characters; that limit applies only to the configured string, not to the rendered result after `{id}` expansion.
 
-## Mock chips
+## GPIO implementations and testing
 
-With `--mock`, each distinct `device` path is one XML document whose root is a single `<gpiochip id="...">` (not a `<gpiochips>` wrapper). The `id` attribute is chip metadata and is not used to resolve protocol pins. Full element and attribute rules: [docs/mock_chip.md](docs/mock_chip.md).
+Production uses `gpio::real::RealDevice`. GPIO integration tests exercise it through
+gpio-sim. Session and runtime tests use `gpio::mock::MockDevice`, a small in-memory
+implementation with snapshots, input injection, failure injection, and operation
+records. It is compiled only for unit tests or the `test-support` Cargo feature.
+See [docs/architecture.md](docs/architecture.md) and [docs/mock_chip.md](docs/mock_chip.md).
 
-```xml
-<gpiochip id="gpiochip0" label="mock gpiochip0">
-    <line id="0" name="line0" direction="input" bias="pull_up">L</line>
-    <line id="7" name="line7" direction="output" drive="push_pull">H</line>
-</gpiochip>
-```
-
-Line text is the physical level (`H` or `L`). Startup validates that every mapped path exists, parses as one-chip XML, and contains the configured `line`. Opening the same path twice in one session reuses one session chip; different paths open independent chips.
+The XML backend, `--mock`, and `GPIOJSONSVC_MOCK_LOG` support have been removed.
+Use gpio-sim for a running development service.
 
 ## Build
 
-Prerequisites for Linux builds, including mock usage:
+Prerequisites for Linux builds, including device-free caller tests:
 
 - A Rust toolchain with Cargo supporting edition 2024.
 - `pkg-config` and libgpiod **2.x** development headers and libraries (`libgpiod-dev` or the equivalent package; 1.x is insufficient).
@@ -77,11 +75,11 @@ cargo build --release
 ```bash
 gpiojsonsvc
 gpiojsonsvc /path/to/gpiojsonsvc.toml
-gpiojsonsvc --mock /path/to/gpiojsonsvc.toml
-GPIOJSONSVC_MOCK_LOG=/tmp/mock-write.log gpiojsonsvc --mock /path/to/gpiojsonsvc.toml
+cargo run -- assets/mock/config.toml  # With the gpio-sim topology already prepared
 ```
 
-Without `--mock`, the service uses the real backend on Linux. `--mock` enables the file-backed mock. `GPIOJSONSVC_MOCK_LOG` also enables the mock backend write log at that path; it is an error if that variable is set without `--mock`. The process listens until SIGINT or SIGTERM, then closes live sessions, removes the socket, and exits. It also removes a stale socket file before bind.
+The process listens until SIGINT or SIGTERM, then closes live sessions, removes
+the socket, and exits. It also removes a stale socket file before binding.
 
 ## Group access to the socket
 
@@ -144,7 +142,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now gpiojsonsvc.service
 ```
 
-The unit's `ExecStart` uses the real backend. For a mock deployment, add `--mock` to `ExecStart` and point the configured devices at mock XML files. The config's `socket` must be `/run/gpiojsonsvc/service.sock`, matching the runtime directory.
+The config's `socket` must be `/run/gpiojsonsvc/service.sock`, matching the unit's runtime directory.
 
 ## Protocol (summary)
 
@@ -159,7 +157,7 @@ Each request has a non-empty `id` and an `action`. `init` must succeed once per 
 {"id":"6","action":"query","target":"gpio","pin":["GPIO1_A0","GPIO1_B5"]}
 ```
 
-In `init`, `A|B` applies the same parameters to each pin. Output `initial` and `final` are optional single-bit values (0 or 1), broadcast to every pin in that entry. Omit `initial` to preserve the existing value when requesting the line; omit `final` to skip a close write. Init groups can also configure multiple triggers, each emitting events under its own pin name.
+In `init`, `A|B` applies the same parameters to each pin. Output `initial` and `final` are optional single-bit values (0 or 1), broadcast to every pin in that entry. An omitted `initial` leaves the value unspecified until an explicit set; omit `final` to skip a close write. A configured final write is attempted before release, without guaranteeing the electrical level after release. Init groups can also configure multiple triggers, each emitting events under its own pin name.
 
 In `get` and `set`, use individual pin names and values of 0 or 1. Get accepts one name or an array of names; set accepts separate name/value entries. `|` is supported only in init. Reads allow input/trigger pins; writes require outputs. Each physical pin may appear only once in init. Stepped `set` uses an array of objects: step 0 omits `lag` (or uses 0), and later steps require positive millisecond delays. The `ok` reply follows the last applied step. Trigger events reuse the init request ID; final values are applied on graceful session close.
 
@@ -203,10 +201,34 @@ python3 tools/test_debug_client.py
 ## Tests
 
 ```bash
-cargo fmt
+cargo fmt --check
 cargo test
-cargo clippy --all-targets
+cargo test --features test-support
+cargo clippy --all-targets --all-features
+python3 tools/test_debug_client.py
+python3 tools/test_gpio_sim_dev.py
 ```
+
+Ordinary unit tests and CLI tests need no GPIO devices. `tests/gpio_sim.rs` and
+`tests/smoke.rs` use named runtime skips when the externally managed two-chip
+fixture is unavailable. They never create, reset, or stop that topology.
+A shared advisory lock on its `state.json` coordinates both test binaries.
+Input-injection cases require effective UID 0 and writable pull controls; those
+cases restore the saved pulls after releasing requests. Other cases avoid bias
+changes and do not need root when chip-device permissions allow access.
+
+After preparing the documented fixture manually, require execution with:
+
+```bash
+GPIOJSONSVC_REQUIRE_GPIO_SIM=1 cargo test --test gpio_sim --test smoke
+# Run the already-built gpio_sim/smoke test executables as root for input cases,
+# with GPIOJSONSVC_REQUIRE_GPIO_SIM_INPUT=1 to fail if those cannot execute.
+```
+
+The first command requires all selected simulator cases, including input cases.
+Select a basic case by its test-name filter for a required non-root run. Use
+`cargo test --test gpio_sim -- --list` to list cases. No post-drop final-level
+assertion is made; caller tests verify final sets precede the drop record.
 
 ## Deferred
 
@@ -214,6 +236,5 @@ Not implemented yet:
 
 - Process-wide shared-read / exclusive-write locks
 - Protocol trigger `filter`
-- Optional Cargo feature gate for the mock backend
 
-The live protocol is documented in [docs/protocol.md](docs/protocol.md). Outstanding query behavior is tracked in [docs/TODO](docs/TODO).
+The live protocol is documented in [docs/protocol.md](docs/protocol.md). Remaining work is tracked in [docs/TODO](docs/TODO).

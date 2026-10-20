@@ -4,9 +4,6 @@ use crate::protocol::request::RequestMessage;
 #[derive(Debug)]
 pub enum ReactorCommand {
     InboundRequest(RequestMessage),
-    GpioReady {
-        chip_index: u32,
-    },
     /// Wake a pending multi-step `set`. Stale tokens are ignored.
     ScheduledWake {
         token: u64,

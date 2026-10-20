@@ -1,124 +1,71 @@
-# Architecture Overview
+# Architecture
 
-The service is layered so the JSON protocol and session rules can run on a PC with the file-backed mock backend. The same pin map and `Backend` traits also support the real libgpiod 2.x backend on Linux.
+The service uses a cross-chip GPIO facade. Production runs `RealDevice` over
+libgpiod 2.x; caller tests run the same session/runtime code with `MockDevice`.
+The executable always uses the real implementation, including with gpio-sim.
 
 ```mermaid
 flowchart LR
-    pinString["Opaque pin string"] --> exactLookup["Exact [pins.gpiod] lookup"]
-    configFile["TOML config"] --> exactLookup
-    exactLookup --> location["GPIODPinSpec: id + device + line"]
-    location --> deviceGroup["Group by device path"]
-    deviceGroup --> mockSelect["Mock: open one-chip XML"]
-    deviceGroup --> realOpen["Real: open GPIO chip device"]
-    location --> resolvedPin["ResolvedPin: chip_index + offset"]
-    resolvedPin --> initializedSession["Initialized session"]
-    configFile --> runtime["ServiceRuntime"]
-    runtime --> udsListener["Unix listener"]
-    udsListener --> reactor["Session reactor per client"]
+    JSON[JSON protocol] --> Reactor[Session reactor]
+    Config[TOML exact pin map] --> Device[GPIODevice]
+    Reactor --> Device
+    Device --> Group[GPIOGroup + opaque GPIOPin]
+    Group --> Real[RealGroup: exclusive requests and AsyncFd]
+    Group --> Mock[MockGroup: in-memory fixture]
 ```
 
-## Process bootstrap
+`src/main.rs` loads configuration and starts Tokio. `app::run` constructs a
+`RealDevice` and validates every mapped line before binding. SIGINT/SIGTERM
+broadcast shutdown to the listener and sessions. Socket cleanup and a bounded
+session shutdown grace period remain in `src/app.rs`.
 
-- `src/main.rs` parses CLI (`--mock` and an optional config path), loads TOML, starts a multi-thread Tokio runtime, and calls `app::run`.
-- `src/config.rs` discovers the file (positional path, then `GPIOJSONSVC_CONFIG`, then `gpiojsonsvc.toml`) and validates socket plus `[pins.gpiod]`. Each pin stores a required `u32` resource `id` equal to the GPIO index (the integer pin key in the board's `gpio.json`), for future occupation checks across features such as I2C. Current resolution and conflict checks still use `(device, line)`.
-- `src/app.rs` selects the backend. `--mock` constructs `MockBackend`; `GPIOJSONSVC_MOCK_LOG` also enables the XML write log. Mock startup validates every mapped XML path and line. Without `--mock`, Linux uses `SysBackend` and validates each distinct mapped path as a GPIO chip device; other platforms reject real mode. The selected backend then serves the Unix socket.
-- Stale socket files are removed before bind. A signal task translates SIGINT/SIGTERM into `SystemEvent::SHUTDOWN`; the listener and live sessions all stop on that event, and `BoundSocket` removes the socket path.
-
-`ServiceConfig` stores the service and pin map; `AppConfig.mock` selects real or mock mode at runtime.
-
-## Layers
-
-| Path | Role |
+| Module | Responsibility |
 | --- | --- |
-| `src/protocol/` | Request/response types, line parse/serialize |
-| `src/transport/` | Unix `SOCK_STREAM`, `LinesCodec`, reader task |
-| `src/session/` | Per-connection reactor, `init` compilation, query collection, get/set batches, sequences, events |
-| `src/gpio/mod.rs` | Trait surface modeled on libgpiod v2 |
-| `src/gpio/mock/` | One XML file per chip, watchers, persistence |
-| `src/gpio/sys/` | Real libgpiod 2.x FFI backend |
-| `src/error.rs` | Startup/runtime errors |
-| `src/scheduler/` | Placeholder schedule-state enum; timed sets live in `src/session/sequence.rs` |
+| `protocol` | Strict envelopes, selectors, ordered request maps, bit validation |
+| `transport` | Unix socket framing and reader task forwarding commands |
+| `session` | Protocol adaptation, state, correlation, timers, final-write policy |
+| `gpio/interface.rs`, `types.rs` | GPIO traits, values/options, metadata, errors, owned events |
+| `gpio/compiled.rs`, `batch.rs` | Private mappings/layouts, operation builders and callback fanout |
+| `gpio/real.rs`, `sys/` | Concrete RAII libgpiod owners, cross-chip I/O and nonblocking events |
+| `gpio/mock.rs` | Test fixture, snapshots, lifecycle records, input/failure injection |
 
-`src/_archived/` is leftover from an earlier design and is not linked into the binary.
+`GPIOPin` has no name or location accessor. Handles carry private group identity;
+cloned handles and prepared operations cannot retain requests. The caller keeps
+a handle-to-name map populated by init attachments. Only exact initialized names
+are available through `GPIOGroup::pin`; device inspection supports all configured
+names, including aliases. No chip/offset is inferred from spelling.
 
-Protocol `init` and `set` objects deserialize into `protocol::common::ArrayMap`, a
-contiguous `Vec<(K, V)>` representation. These payloads are iteration-only after
-parsing, so the type preserves wire order and rejects duplicate JSON keys without
-paying for tree lookup and mutation APIs that the session path does not use.
+The three operation traits have implementation-selected associated types. The
+current implementations instantiate shared pure planners with their own pin types.
+Plans are consumed once; attachments move into synchronous callbacks. Builders
+validate ownership, modes, duplicate locations, and conflicting writes before I/O.
+Batches deduplicate physical work and preserve all attachment callbacks. Chips
+execute in first-init-appearance order. Failure stops later chips, and earlier
+writes remain applied without rollback. Init callbacks run after every chip and
+event registration succeeds; failed acquisition releases earlier requests.
 
-## Pin resolution
+Each initialized session owns one `GPIOGroup`, its name map, the init ID, and an
+optional prepared final set. The reactor selects command reception, shutdown,
+sequence deadlines, and `poll_events(&mut group, cx, limit)`. Selection ends
+before command execution or event response writing. The real group is `Send`
+and intentionally not `Sync`: live FFI state has one owner and no shared mutex.
+AsyncFd owns each edge request and deregisters it before closing. Nonblocking
+reads produce owned bounded batches; stale readiness and cancellation are handled
+inside GPIO. Terminal event errors disable delivery while value operations remain
+available. Kernel buffer overflow remains possible; sequence numbers are omitted.
 
-1. Protocol parsing converts each init expression key into a `PinSelector` storing the original string and pin end offsets in a `SmallVec<[usize; 8]>`. Up to eight pins keep their offsets inline; larger init groups spill the offsets to the heap. Its `parse`, `len`, `iter`, and `is_single` methods validate expressions and expose borrowed pin names without allocating per-pin strings. Each component is looked up with `SessionConfig::resolve_gpiod_pin` (exact string), and parameters are applied separately to each pin. Duplicate physical locations anywhere in init are rejected.
-2. The mapped `device` is grouped in session-local `ChipIndices`. The first time a path appears it gets the next `chip_index`; later pins on the same path reuse it.
-3. Mapped `line` becomes `ResolvedPin.offset`.
-4. `backend.open_chip(device)` runs once per distinct device. In mock mode `device` is the XML path; in real mode it is the GPIO chip device path.
-5. `CompiledPins` stores one `CompiledPin { mode, pin: ResolvedPin }` per initialized configuration key. Init group expressions are not retained.
-6. Get/set use plain pin-name strings resolved directly against that per-pin registry. Each pin is checked for access mode; set values must be 0 or 1. Get collects one value per requested name without bit packing. Set maps reject duplicate keys while parsing. Per-chip batches retain the existing GPIO execution path. Different chips are applied sequentially, without cross-chip atomicity.
-7. Init `initial` and `final` values are single bits broadcast to each pin. Final writes are compiled per pin and retained for graceful close.
+Stepped sets compile every operation before step zero, then consume each plan at
+its accumulated deadline. Queries and gets remain available during the sequence.
+Another set is rejected. Disconnect cancels remaining plans, attempts final sets,
+releases the group, and closes the writer. Forced task abortion cannot guarantee
+final writes; group drop still releases resources.
 
-The XML `id` is stored as chip metadata and is not a protocol pin key.
+Metadata inspection resolves the full selection first, opens each selected chip
+once, and reads one snapshot per location. Aliases keep separate configured IDs
+in the protocol result. Inspection reserves nothing and is not an atomic snapshot.
+Both synchronous GPIO calls and response writing can delay a reactor turn.
 
-## Session reactor
-
-Each accepted connection gets:
-
-- a framed reader task that forwards `RequestMessage` values
-- a `SessionReactor` that owns session state, GPIO watchers, and the response sink
-
-States: `Connected` → `Initialized` (or `SetSequenceRunning`) → `Closing` / `Closed`.
-
-After a successful `init`, the reactor:
-
-- holds the compiled pin registry and opened chips
-- watches request fds for chips that have trigger lines
-- on edge events, maps `(chip_index, offset)` to the configured trigger pin name and writes `status: event`
-
-Immediate `set` compiles a write batch and applies it, then replies `ok`. Stepped `set` compiles every step first, applies step 0 immediately, sleeps until each remaining accumulated lag, and replies `ok` after the last step is applied. Disconnect aborts watchers, applies any compiled output `final` values, then drops the initialized session.
-
-## Query collection
-
-`src/session/query.rs` reads the full pin map through `SessionConfig::gpiod_pins`.
-For `query` with `target: "gpio"`, an absent `pin` selects all configuration keys;
-a string/array selects exact names. The intended collection behavior (see
-[docs/TODO](TODO) for the pending fix) is to resolve the entire selection before GPIO I/O
-and collapse repeated names. Open each selected device once and obtain one fresh
-`Chip::get_line_info` snapshot per distinct `(device, line)`. Selected aliases
-retain their individual configuration IDs while sharing observed metadata.
-
-Query is independent of initialization and never requests lines or modifies the
-compiled session registry, watchers, or pending set sequence. It returns one
-typed `query_result` with a lexically ordered `pins` map, or one contextual error.
-Collection is synchronous like existing GPIO operations; it and response writes
-can delay the same reactor's timer handling. The aggregate snapshot is not atomic
-and does not reserve free pins. Successful get replies use `get_result` with the
-existing scalar/array value payload.
-
-## Mock backend
-
-`MockBackend::open_chip` caches one `MockChip` per exact device path under a
-synchronized registry shared by backend clones. The first open loads the XML
-and starts one polling watcher; subsequent opens reuse that state and watcher.
-Multiple service sessions therefore observe the same active request registry,
-usage/consumer metadata, and exclusive line ownership. Independent backend
-instances and different paths remain isolated. Requests release ownership when
-dropped; cached snapshots/watchers remain until backend/handles are dropped.
-Query reads this state without XML writes or write-log entries. External edits
-update input levels through polling, not cached metadata/structure. XML grammar:
-[mock_chip.md](mock_chip.md).
-
-The mock is always compiled in. Gating it behind a Cargo feature is a later build/deployment change.
-
-## Real backend
-
-`src/gpio/sys/` implements the traits in `src/gpio/mod.rs` using libgpiod 2.x FFI. Its wrappers release chips, requests, settings, and event buffers through `Drop`. On Linux this backend is selected when `--mock` is omitted. Build requirements are listed in [README.md](../README.md#build).
-
-## Debug client
-
-`tools/debug_client.py` speaks the live protocol (`id` + `action`). Canned commands allocate increasing IDs. Correlation treats `status: event` as unsolicited even when the event reuses the `init` id. How to run it: [debug_client.md](debug_client.md).
-
-## Deferred behavior
-
-- Sequence cancel policy
-- Process-wide shared-read / exclusive-write locks keyed by physical pin
-- Software trigger filtering
-- Optional feature-gate for mock code
+`src/lib.rs` exposes service modules to integration tests. The in-memory GPIO is
+available under `cfg(test)` or `test-support`; it is not a production CLI mode.
+See [mock_chip.md](mock_chip.md) for its test API and [../README.md](../README.md)
+for simulator tests and build prerequisites. `src/_archived/` is not compiled.

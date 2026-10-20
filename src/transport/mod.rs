@@ -100,7 +100,6 @@ where
 mod tests {
     use std::collections::BTreeMap;
     use std::fmt;
-    use std::fs;
     use std::pin::Pin;
     use std::task::Context;
     use std::task::Poll;
@@ -108,9 +107,10 @@ mod tests {
 
     use futures::Sink;
     use futures::stream;
-    use tempfile::NamedTempFile;
 
-    use crate::gpio::mock::MockBackend;
+    use crate::gpio::PinValue;
+    use crate::gpio::mock::MockDevice;
+    use crate::gpio::mock::MockFixture;
     use crate::protocol::common::ArrayMap;
     use crate::protocol::request::PinConfigRequest;
     use crate::protocol::request::PinSelector;
@@ -123,11 +123,6 @@ mod tests {
     use super::ConnectionError;
     use super::spawn_reader_task;
     use crate::system_event::SystemEvent;
-
-    const SAMPLE_XML: &str = r#"<gpiochip id="gpiochip0" label="mock gpiochip0">
-    <line id="0" name="line0" direction="input" bias="pull_up">L</line>
-    <line id="1" name="line1" direction="output" drive="push_pull">L</line>
-</gpiochip>"#;
 
     #[derive(Debug)]
     struct TestSinkError;
@@ -211,16 +206,9 @@ mod tests {
         .collect()
     }
 
-    fn write_chip_file(contents: &str) -> NamedTempFile {
-        let file = NamedTempFile::new().expect("temp file");
-        fs::write(file.path(), contents).expect("write chip xml");
-        file
-    }
-
     #[tokio::test]
     async fn reader_task_forwards_requests_then_closes_transport() {
-        let chip_file = write_chip_file(SAMPLE_XML);
-        let path = chip_file.path().to_str().expect("utf8 path").to_owned();
+        let path = "memory-chip".to_owned();
         let config: std::sync::Arc<dyn SessionConfig> = std::sync::Arc::new(BTreeMap::from([
             (
                 "gpiochip0:0".to_owned(),
@@ -244,7 +232,25 @@ mod tests {
         let writer = TestResponseSink { tx: responses_tx };
         let (handle, reactor_join) = SessionReactor::spawn(
             42,
-            std::sync::Arc::new(MockBackend::new()),
+            std::sync::Arc::new(
+                MockDevice::new(
+                    config.gpiod_pins(),
+                    MockFixture {
+                        chips: config
+                            .gpiod_pins()
+                            .values()
+                            .map(|spec| {
+                                (
+                                    std::path::PathBuf::from(&spec.device),
+                                    vec![PinValue::Inactive; 2],
+                                )
+                            })
+                            .collect(),
+                    },
+                )
+                .unwrap()
+                .0,
+            ),
             config,
             writer,
             "test://transport-reader".to_owned(),
@@ -282,8 +288,7 @@ mod tests {
 
     #[tokio::test]
     async fn reader_task_exits_when_shutdown_is_notified() {
-        let chip_file = write_chip_file(SAMPLE_XML);
-        let path = chip_file.path().to_str().expect("utf8 path").to_owned();
+        let path = "memory-chip".to_owned();
         let config: std::sync::Arc<dyn SessionConfig> = std::sync::Arc::new(BTreeMap::from([
             (
                 "gpiochip0:0".to_owned(),
@@ -307,7 +312,25 @@ mod tests {
         let writer = TestResponseSink { tx: responses_tx };
         let (handle, reactor_join) = SessionReactor::spawn(
             43,
-            std::sync::Arc::new(MockBackend::new()),
+            std::sync::Arc::new(
+                MockDevice::new(
+                    config.gpiod_pins(),
+                    MockFixture {
+                        chips: config
+                            .gpiod_pins()
+                            .values()
+                            .map(|spec| {
+                                (
+                                    std::path::PathBuf::from(&spec.device),
+                                    vec![PinValue::Inactive; 2],
+                                )
+                            })
+                            .collect(),
+                    },
+                )
+                .unwrap()
+                .0,
+            ),
             config,
             writer,
             "test://transport-reader-cancel".to_owned(),

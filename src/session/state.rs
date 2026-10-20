@@ -30,14 +30,8 @@ pub enum SessionError<'a> {
     TargetNotWritable { target: &'a str },
     #[error("unmapped pin `{pin}`")]
     UnmappedPin { pin: &'a str },
-    #[error("device file `{device}` is unavailable")]
-    UnavailableDeviceFile { device: &'a str },
-    #[error("line {line} is not available on device `{device}`")]
-    MissingLine { device: &'a str, line: u32 },
     #[error("pin `{pin}` maps to a duplicate physical location")]
     DuplicatePhysicalLocation { pin: &'a str },
-    #[error("no trigger pin is configured for chip {chip_index} offset {offset}")]
-    UnmappedTriggerPin { chip_index: u32, offset: u32 },
     #[error("{0}")]
     InvalidParameters(String),
     #[error(transparent)]

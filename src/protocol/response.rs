@@ -3,8 +3,6 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::protocol::common::ArrayMap;
-
 use super::common::deserialize_non_empty_string;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

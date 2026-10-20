@@ -10,6 +10,7 @@
 - `cargo run -- --mock /path/to/config.toml` starts it with the mock backend.
 - `cargo fmt` formats Rust code.
 - `cargo test` runs Rust unit and integration tests.
+- `sudo env PATH="$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" RUSTUP_TOOLCHAIN=stable cargo test` runs unit and integration tests with root permission, for gpio-sim
 - `python3 tools/test_debug_client.py` runs the debug client’s Python tests.
 
 Linux builds require libgpiod 2.x development files, pkg-config, and libclang, including for mock usage; see `README.md` for build prerequisites. The real GPIO backend is available on Linux; use `--mock` for local runs without GPIO hardware.
@@ -17,6 +18,13 @@ Linux builds require libgpiod 2.x development files, pkg-config, and libclang, i
 ## Style and Naming
 
 Use standard Rust formatting with `cargo fmt`. Follow Rust naming conventions: `snake_case` for modules, functions, and variables; `UpperCamelCase` for types and traits. Keep code in the existing module structure and follow nearby patterns when extending protocol or backend behavior.
+
+Write one imported item per Rust `use` statement, using its full path; do not group imports with braces. Apply the same rule to `pub use` re-exports. For example:
+
+```rust
+use std::collections::BTreeMap;
+use std::collections::HashSet;
+```
 
 ## Testing
 

@@ -90,6 +90,11 @@ impl PinSelector {
         self.split_indices.len()
     }
 
+    /// Selectors produced by `parse` always contain at least one pin.
+    pub fn is_empty(&self) -> bool {
+        self.split_indices.is_empty()
+    }
+
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
         self.split_indices.iter().enumerate().map(|(index, &end)| {
             let start = if index == 0 {
@@ -283,7 +288,7 @@ impl<'de> Visitor<'de> for SetRequestVisitor {
         formatter.write_str("a non-empty target object or non-empty target step array")
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {

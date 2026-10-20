@@ -1,239 +1,317 @@
-//! Real `libgpiod` FFI backend.
-//!
-//! Links `libgpiod-sys` (C libgpiod 2.x via pkg-config). Submodules are not
-//! `cfg`-gated so rust-analyzer always attaches them to the crate.
+//! Private concrete libgpiod owners. No backend traits or shared FFI objects.
+use super::compiled::Options;
+use super::*;
+use libgpiod_sys as ffi;
+use std::ffi::CString;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::fd::RawFd;
+use std::ptr::NonNull;
 
-mod chip;
-mod config;
-mod convert;
-mod request;
-
-pub use libgpiod_sys as ffi;
-
-pub use chip::SysChip;
-pub use chip::SysChipInfo;
-pub use chip::SysInfoEvent;
-pub use chip::SysLineInfo;
-pub use config::SysLineConfig;
-pub use config::SysLineSettings;
-pub use config::SysRequestConfig;
-pub use request::SysEdgeEvent;
-pub use request::SysEdgeEventBuffer;
-pub use request::SysLineRequest;
-
-use crate::gpio::Backend;
-use crate::gpio::GPIOError;
-
-/// Process-wide real GPIO backend entry point.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SysBackend;
-
-impl SysBackend {
-    /// Creates the libgpiod backend.
-    pub fn new() -> Self {
-        Self
-    }
+fn errno(op: &'static str) -> GPIOError {
+    GPIOError::io(op, io::Error::last_os_error())
 }
-
-impl Backend for SysBackend {
-    type Chip = SysChip;
-    type LineSettings = SysLineSettings;
-    type LineConfig = SysLineConfig;
-    type RequestConfig = SysRequestConfig;
-    type EdgeEventBuffer = SysEdgeEventBuffer;
-
-    fn open_chip(&self, path: &str) -> Result<Self::Chip, GPIOError> {
-        let c_path = convert::cstring(path, "chip path")?;
-        let ptr = unsafe { ffi::gpiod_chip_open(c_path.as_ptr()) };
-        SysChip::take(ptr, "gpiod_chip_open")
-    }
-
-    fn new_line_settings(&self) -> Result<Self::LineSettings, GPIOError> {
-        SysLineSettings::new()
-    }
-
-    fn new_line_config(&self) -> Result<Self::LineConfig, GPIOError> {
-        SysLineConfig::new()
-    }
-
-    fn new_request_config(&self) -> Result<Self::RequestConfig, GPIOError> {
-        SysRequestConfig::new()
-    }
-
-    fn new_edge_event_buffer(&self, capacity: usize) -> Result<Self::EdgeEventBuffer, GPIOError> {
-        SysEdgeEventBuffer::new(capacity)
-    }
-
-    fn is_gpiochip_device(&self, path: &str) -> bool {
-        let Ok(c_path) = convert::cstring(path, "chip path") else {
-            return false;
-        };
-        unsafe { ffi::gpiod_is_gpiochip_device(c_path.as_ptr()) }
-    }
-
-    fn api_version(&self) -> &'static str {
-        unsafe { convert::cstr_from_ptr(ffi::gpiod_api_version()) }
-    }
+fn status(code: i32, op: &'static str) -> GPIOResult<()> {
+    if code < 0 { Err(errno(op)) } else { Ok(()) }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gpio::Chip;
-    use crate::gpio::ChipInfo;
-    use crate::gpio::EdgeEventBuffer;
-    use crate::gpio::LineConfig;
-    use crate::gpio::LineDirection;
-    use crate::gpio::LineEdge;
-    use crate::gpio::LineSettings;
-    use crate::gpio::RequestConfig;
-    use crate::gpio::ValidLineValue;
-    use std::fs;
-    use std::os::fd::AsRawFd;
-    use tempfile::NamedTempFile;
-
-    fn first_gpiochip() -> Option<String> {
-        let backend = SysBackend::new();
-        (0..8)
-            .map(|n| format!("/dev/gpiochip{n}"))
-            .find(|path| backend.is_gpiochip_device(path))
+fn string(s: &str) -> GPIOResult<CString> {
+    CString::new(s).map_err(|_| GPIOError::new(GPIOErrorKind::InvalidArgument, "NUL in string"))
+}
+macro_rules! owner {
+    ($name:ident,$raw:ident,$free:ident) => {
+        #[derive(Debug)]
+        pub(super) struct $name(NonNull<ffi::$raw>);
+        // SAFETY: this wrapper uniquely owns the C object. libgpiod permits
+        // sequential access from different threads; it is deliberately !Sync.
+        unsafe impl Send for $name {}
+        impl Drop for $name {
+            fn drop(&mut self) {
+                unsafe { ffi::$free(self.0.as_ptr()) }
+            }
+        }
+        impl $name {
+            fn take(ptr: *mut ffi::$raw, op: &'static str) -> GPIOResult<Self> {
+                NonNull::new(ptr).map(Self).ok_or_else(|| errno(op))
+            }
+        }
+    };
+}
+owner!(Chip, gpiod_chip, gpiod_chip_close);
+owner!(Info, gpiod_line_info, gpiod_line_info_free);
+owner!(Settings, gpiod_line_settings, gpiod_line_settings_free);
+owner!(Config, gpiod_line_config, gpiod_line_config_free);
+owner!(
+    RequestConfig,
+    gpiod_request_config,
+    gpiod_request_config_free
+);
+owner!(Request, gpiod_line_request, gpiod_line_request_release);
+owner!(
+    Buffer,
+    gpiod_edge_event_buffer,
+    gpiod_edge_event_buffer_free
+);
+impl Chip {
+    pub fn open(path: &str) -> GPIOResult<Self> {
+        let path = string(path)?;
+        Self::take(unsafe { ffi::gpiod_chip_open(path.as_ptr()) }, "open chip")
     }
-
-    #[test]
-    fn api_version_is_nonempty() {
-        let version = SysBackend::new().api_version();
-        assert!(!version.is_empty(), "empty libgpiod version");
-    }
-
-    #[test]
-    fn is_gpiochip_device_rejects_regular_file() {
-        let file = NamedTempFile::new().expect("tempfile");
-        let path = file.path().to_str().expect("utf8");
-        assert!(!SysBackend::new().is_gpiochip_device(path));
-        assert!(!SysBackend::new().is_gpiochip_device("/no/such/gpiochip"));
-    }
-
-    #[test]
-    fn line_settings_round_trip() {
-        let backend = SysBackend::new();
-        let mut settings = backend.new_line_settings().expect("settings");
-        settings
-            .set_direction(LineDirection::Output)
-            .expect("direction");
-        settings.set_edge_detection(LineEdge::Both).expect("edge");
-        settings.set_active_low(true);
-        settings.set_debounce_period_us(100);
-        settings
-            .set_output_value(ValidLineValue::Active)
-            .expect("output");
-        assert_eq!(settings.get_direction(), LineDirection::Output);
-        assert_eq!(settings.get_edge_detection(), LineEdge::Both);
-        assert!(settings.get_active_low());
-        assert_eq!(settings.get_debounce_period_us(), 100);
-        assert_eq!(settings.get_output_value(), ValidLineValue::Active);
-        settings.reset();
-        assert_eq!(settings.get_direction(), LineDirection::AsIs);
-    }
-
-    #[test]
-    fn line_config_tracks_offsets_and_rejects_unconfigured() {
-        let backend = SysBackend::new();
-        let mut config = backend.new_line_config().expect("config");
-        assert_eq!(config.get_num_configured_offsets(), 0);
-        assert!(matches!(
-            config.get_line_settings(3),
-            Err(GPIOError::UnconfiguredOffset { offset: 3 })
-        ));
-
-        let mut settings = backend.new_line_settings().expect("settings");
-        settings
-            .set_direction(LineDirection::Input)
-            .expect("direction");
-        config
-            .add_line_settings(&[3, 5], &settings)
-            .expect("add settings");
-        assert_eq!(config.get_num_configured_offsets(), 2);
-        let mut offsets = [0, 0];
-        assert_eq!(config.get_configured_offsets(&mut offsets), 2);
-        assert_eq!(offsets, [3, 5]);
-        assert_eq!(
-            config
-                .get_line_settings(5)
-                .expect("settings")
-                .get_direction(),
-            LineDirection::Input
-        );
-        assert!(matches!(
-            config.set_output_values(&[ValidLineValue::Active]),
-            Err(GPIOError::LengthMismatch {
-                expected: 2,
-                actual: 1
+    pub fn info(&self, name: &str, offset: u32) -> GPIOResult<PinInfo> {
+        let info = Info::take(
+            unsafe { ffi::gpiod_chip_get_line_info(self.0.as_ptr(), offset) },
+            "inspect line",
+        )?;
+        let p = info.0.as_ptr();
+        unsafe {
+            let consumer = ffi::gpiod_line_info_get_consumer(p);
+            let direction = match ffi::gpiod_line_info_get_direction(p) {
+                ffi::gpiod_line_direction_GPIOD_LINE_DIRECTION_INPUT => Direction::Input,
+                ffi::gpiod_line_direction_GPIOD_LINE_DIRECTION_OUTPUT => Direction::Output,
+                _ => return Err(GPIOError::new(GPIOErrorKind::Internal, "line direction")),
+            };
+            Ok(PinInfo {
+                name: name.to_owned(),
+                direction,
+                used: ffi::gpiod_line_info_is_used(p),
+                consumer: if consumer.is_null() {
+                    None
+                } else {
+                    Some(
+                        std::ffi::CStr::from_ptr(consumer)
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
+                },
+                active_low: ffi::gpiod_line_info_is_active_low(p),
+                bias: match ffi::gpiod_line_info_get_bias(p) {
+                    ffi::gpiod_line_bias_GPIOD_LINE_BIAS_DISABLED => Some(Bias::Disabled),
+                    ffi::gpiod_line_bias_GPIOD_LINE_BIAS_PULL_UP => Some(Bias::PullUp),
+                    ffi::gpiod_line_bias_GPIOD_LINE_BIAS_PULL_DOWN => Some(Bias::PullDown),
+                    _ => None,
+                },
+                drive: Some(match ffi::gpiod_line_info_get_drive(p) {
+                    ffi::gpiod_line_drive_GPIOD_LINE_DRIVE_OPEN_DRAIN => Drive::OpenDrain,
+                    ffi::gpiod_line_drive_GPIOD_LINE_DRIVE_OPEN_SOURCE => Drive::OpenSource,
+                    _ => Drive::PushPull,
+                }),
+                edge: match ffi::gpiod_line_info_get_edge_detection(p) {
+                    ffi::gpiod_line_edge_GPIOD_LINE_EDGE_RISING => Some(EdgeDetection::Rising),
+                    ffi::gpiod_line_edge_GPIOD_LINE_EDGE_FALLING => Some(EdgeDetection::Falling),
+                    ffi::gpiod_line_edge_GPIOD_LINE_EDGE_BOTH => Some(EdgeDetection::Both),
+                    _ => None,
+                },
             })
-        ));
+        }
     }
-
-    #[test]
-    fn request_config_consumer_and_buffer_size() {
-        let backend = SysBackend::new();
-        let mut config = backend.new_request_config().expect("request config");
-        config.set_consumer("gpiojsonsvc");
-        assert_eq!(config.get_consumer(), "gpiojsonsvc");
-        config.set_event_buffer_size(32);
-        assert_eq!(config.get_event_buffer_size(), 32);
+    pub fn check_offset(&self, offset: u32) -> GPIOResult<()> {
+        let info = unsafe { ffi::gpiod_chip_get_info(self.0.as_ptr()) };
+        if info.is_null() {
+            return Err(errno("chip info"));
+        }
+        let count = unsafe { ffi::gpiod_chip_info_get_num_lines(info) };
+        unsafe { ffi::gpiod_chip_info_free(info) };
+        if offset as usize >= count {
+            Err(GPIOError::new(GPIOErrorKind::MissingLine, "line bounds"))
+        } else {
+            Ok(())
+        }
     }
-
-    #[test]
-    fn edge_buffer_default_capacity_is_64() {
-        let buffer = SysBackend::new().new_edge_event_buffer(0).expect("buffer");
-        assert_eq!(buffer.get_capacity(), 64);
-        assert_eq!(buffer.get_num_events(), 0);
-        assert!(buffer.get_event(0).is_err());
-    }
-
-    #[test]
-    fn empty_line_config_is_rejected_on_request() {
-        let Some(path) = first_gpiochip() else {
-            return;
+    pub fn request(&self, consumer: &str, lines: &[(u32, Options)]) -> GPIOResult<Request> {
+        let config = Config::take(unsafe { ffi::gpiod_line_config_new() }, "new line config")?;
+        for &(offset, options) in lines {
+            self.check_offset(offset)?;
+            let settings =
+                Settings::take(unsafe { ffi::gpiod_line_settings_new() }, "new settings")?;
+            let p = settings.0.as_ptr();
+            unsafe {
+                ffi::gpiod_line_settings_set_active_low(p, options.active_low());
+                match options {
+                    Options::Input(o) => {
+                        status(
+                            ffi::gpiod_line_settings_set_direction(
+                                p,
+                                ffi::gpiod_line_direction_GPIOD_LINE_DIRECTION_INPUT,
+                            ),
+                            "input direction",
+                        )?;
+                        let bias = match o.bias.unwrap_or(Bias::AsIs) {
+                            Bias::AsIs => ffi::gpiod_line_bias_GPIOD_LINE_BIAS_AS_IS,
+                            Bias::Disabled => ffi::gpiod_line_bias_GPIOD_LINE_BIAS_DISABLED,
+                            Bias::PullUp => ffi::gpiod_line_bias_GPIOD_LINE_BIAS_PULL_UP,
+                            Bias::PullDown => ffi::gpiod_line_bias_GPIOD_LINE_BIAS_PULL_DOWN,
+                        };
+                        status(ffi::gpiod_line_settings_set_bias(p, bias), "bias")?;
+                        let edge = match o.edge {
+                            None => ffi::gpiod_line_edge_GPIOD_LINE_EDGE_NONE,
+                            Some(EdgeDetection::Rising) => {
+                                ffi::gpiod_line_edge_GPIOD_LINE_EDGE_RISING
+                            }
+                            Some(EdgeDetection::Falling) => {
+                                ffi::gpiod_line_edge_GPIOD_LINE_EDGE_FALLING
+                            }
+                            Some(EdgeDetection::Both) => ffi::gpiod_line_edge_GPIOD_LINE_EDGE_BOTH,
+                        };
+                        status(ffi::gpiod_line_settings_set_edge_detection(p, edge), "edge")?;
+                        status(
+                            ffi::gpiod_line_settings_set_event_clock(
+                                p,
+                                ffi::gpiod_line_clock_GPIOD_LINE_CLOCK_MONOTONIC,
+                            ),
+                            "clock",
+                        )?;
+                    }
+                    Options::Output(o) => {
+                        status(
+                            ffi::gpiod_line_settings_set_direction(
+                                p,
+                                ffi::gpiod_line_direction_GPIOD_LINE_DIRECTION_OUTPUT,
+                            ),
+                            "output direction",
+                        )?;
+                        let drive = match o.drive.unwrap_or(Drive::PushPull) {
+                            Drive::PushPull => ffi::gpiod_line_drive_GPIOD_LINE_DRIVE_PUSH_PULL,
+                            Drive::OpenDrain => ffi::gpiod_line_drive_GPIOD_LINE_DRIVE_OPEN_DRAIN,
+                            Drive::OpenSource => ffi::gpiod_line_drive_GPIOD_LINE_DRIVE_OPEN_SOURCE,
+                        };
+                        status(ffi::gpiod_line_settings_set_drive(p, drive), "drive")?;
+                        if let Some(value) = o.initial {
+                            status(
+                                ffi::gpiod_line_settings_set_output_value(p, to_raw(value)),
+                                "initial value",
+                            )?;
+                        }
+                    }
+                }
+                status(
+                    ffi::gpiod_line_config_add_line_settings(config.0.as_ptr(), &offset, 1, p),
+                    "configure line",
+                )?;
+            }
+        }
+        let config_request = RequestConfig::take(
+            unsafe { ffi::gpiod_request_config_new() },
+            "new request config",
+        )?;
+        let consumer = string(consumer)?;
+        unsafe {
+            ffi::gpiod_request_config_set_consumer(config_request.0.as_ptr(), consumer.as_ptr())
         };
-        let backend = SysBackend::new();
-        let chip = backend.open_chip(&path).expect("open chip");
-        let config = backend.new_line_config().expect("config");
-        let error = chip.request_lines(None, &config).unwrap_err();
-        assert!(matches!(error, GPIOError::EmptyLineConfig));
+        Request::take(
+            unsafe {
+                ffi::gpiod_chip_request_lines(
+                    self.0.as_ptr(),
+                    config_request.0.as_ptr(),
+                    config.0.as_ptr(),
+                )
+            },
+            "request lines",
+        )
     }
-
-    #[test]
-    fn open_chip_and_info_when_gpiochip_present() {
-        let Some(path) = first_gpiochip() else {
-            return;
+}
+fn to_raw(v: PinValue) -> i32 {
+    match v {
+        PinValue::Inactive => 0,
+        PinValue::Active => 1,
+    }
+}
+impl AsRawFd for Request {
+    fn as_raw_fd(&self) -> RawFd {
+        unsafe { ffi::gpiod_line_request_get_fd(self.0.as_ptr()) }
+    }
+}
+impl Request {
+    pub fn get(&self, offsets: &[u32]) -> GPIOResult<Vec<PinValue>> {
+        let mut values = vec![0; offsets.len()];
+        status(
+            unsafe {
+                ffi::gpiod_line_request_get_values_subset(
+                    self.0.as_ptr(),
+                    offsets.len(),
+                    offsets.as_ptr(),
+                    values.as_mut_ptr(),
+                )
+            },
+            "get values",
+        )?;
+        values
+            .into_iter()
+            .map(|v| match v {
+                0 => Ok(PinValue::Inactive),
+                1 => Ok(PinValue::Active),
+                _ => Err(GPIOError::new(GPIOErrorKind::Internal, "invalid FFI value")),
+            })
+            .collect()
+    }
+    pub fn set(&self, offsets: &[u32], values: &[PinValue]) -> GPIOResult<()> {
+        let raw: Vec<_> = values.iter().copied().map(to_raw).collect();
+        status(
+            unsafe {
+                ffi::gpiod_line_request_set_values_subset(
+                    self.0.as_ptr(),
+                    offsets.len(),
+                    offsets.as_ptr(),
+                    raw.as_ptr(),
+                )
+            },
+            "set values",
+        )
+    }
+    pub fn nonblocking(&self) -> GPIOResult<()> {
+        use nix::fcntl::FcntlArg;
+        use nix::fcntl::OFlag;
+        use nix::fcntl::fcntl;
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(self.as_raw_fd()) };
+        let flags =
+            fcntl(fd, FcntlArg::F_GETFL).map_err(|e| GPIOError::io("get fd flags", e.into()))?;
+        fcntl(
+            fd,
+            FcntlArg::F_SETFL(OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK),
+        )
+        .map_err(|e| GPIOError::io("nonblocking fd", e.into()))?;
+        Ok(())
+    }
+    pub fn read(&self, buffer: &mut Buffer, limit: usize) -> io::Result<Vec<(u32, EdgeKind, u64)>> {
+        let count = unsafe {
+            ffi::gpiod_line_request_read_edge_events(
+                self.0.as_ptr(),
+                buffer.0.as_ptr(),
+                limit.min(16),
+            )
         };
-        let backend = SysBackend::new();
-        let chip = backend.open_chip(&path).expect("open chip");
-        let info = chip.get_info().expect("chip info");
-        assert!(!info.get_name().is_empty());
-        assert!(info.get_num_lines() > 0);
-        assert_eq!(chip.get_path(), path);
-        assert!(chip.as_raw_fd() >= 0);
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "GPIO event request ended",
+            ));
+        }
+        let mut result = Vec::new();
+        for i in 0..count {
+            let p = unsafe { ffi::gpiod_edge_event_buffer_get_event(buffer.0.as_ptr(), i as _) };
+            if p.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe {
+                result.push((
+                    ffi::gpiod_edge_event_get_line_offset(p),
+                    match ffi::gpiod_edge_event_get_event_type(p) {
+                        ffi::gpiod_edge_event_type_GPIOD_EDGE_EVENT_RISING_EDGE => EdgeKind::Rising,
+                        _ => EdgeKind::Falling,
+                    },
+                    ffi::gpiod_edge_event_get_timestamp_ns(p),
+                ));
+            }
+        }
+        Ok(result)
     }
-
-    #[test]
-    fn missing_line_name_maps_to_not_found() {
-        let Some(path) = first_gpiochip() else {
-            return;
-        };
-        let backend = SysBackend::new();
-        let chip = backend.open_chip(&path).expect("open chip");
-        let error = chip
-            .get_line_offset_from_name("gpiojsonsvc-no-such-line")
-            .unwrap_err();
-        assert!(matches!(error, GPIOError::LineNameNotFound(_)));
-    }
-
-    #[test]
-    fn open_chip_rejects_regular_file() {
-        let file = NamedTempFile::new().expect("tempfile");
-        fs::write(file.path(), b"not a chip").expect("write");
-        let path = file.path().to_str().expect("utf8");
-        assert!(SysBackend::new().open_chip(path).is_err());
+}
+impl Buffer {
+    pub fn new() -> GPIOResult<Self> {
+        Self::take(
+            unsafe { ffi::gpiod_edge_event_buffer_new(16) },
+            "new edge buffer",
+        )
     }
 }

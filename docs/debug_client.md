@@ -55,7 +55,7 @@ Optional parameters:
 
 - Input `--bias`: `as_is`, `disabled`, `pull_up`, `pull_down`.
 - Output `--drive`: `push_pull`, `open_drain`, `open_source`.
-- Output `--initial` and `--final`: integer 0 or 1, applied to every pin in the group. Omission preserves the request-time value or skips the close write respectively.
+- Output `--initial` and `--final`: integer 0 or 1, applied to every pin in the group. Omission leaves the initial value unspecified or skips the close write respectively. The electrical level after release is not guaranteed.
 - Trigger `--edge`: `rising` (default), `falling`, `both`.
 
 For multiple entries, supply a complete target map:

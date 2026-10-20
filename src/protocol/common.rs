@@ -18,9 +18,11 @@ pub struct ArrayMap<K, V> {
     entries: Vec<(K, V)>,
 }
 
-impl <K: Sized, V: Sized> ArrayMap<K, V> {
+impl<K: Sized, V: Sized> ArrayMap<K, V> {
     pub fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     pub fn with_capacity(capacity: usize) -> Self {

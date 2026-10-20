@@ -1,36 +1,22 @@
 # TODO
 
-## Query collection
+## GPIO runtime validation
 
-`src/session/query.rs` currently falls short of the intended collection behavior:
+The two-layer refactor implements query prevalidation/deduplication and uses
+in-memory caller tests to verify final writes before drop, including disconnect,
+service shutdown, cancellation, omitted finals, and failed final writes.
 
-- Names are resolved as devices are opened and lines inspected, so GPIO I/O can occur before a later unknown name is rejected.
-- Repeated names and aliases trigger separate line-info reads. Result keys collapse repeated names, but aliases can observe different metadata for the same physical line.
-- Backend inspection errors are propagated without adding the selected pin, device, and line context.
+Basic real GPIO and executable smoke cases pass against the externally managed
+gpio-sim fixture. Run the root-only input/edge cases before treating the event
+path and bias/input characterization as runtime-validated. Required modes
+and root input-injection commands are described in README.md. Tests report skips
+when that topology or its permissions are absent. They never change its lifecycle.
 
-Pending fix: validate and deduplicate the full selection before GPIO I/O, reuse one snapshot per `(device, line)`, and add context to inspection errors.
+Post-release electrical final-value tests remain intentionally omitted: gpio-sim
+restores its current pull after request release and physical GPIO has no general
+post-release guarantee. See `.agent/gpio-sim-release-experiment.md`.
 
-## Restore `final`-value test coverage after the gpio-sim refactor
+## Future features
 
-Deferred by user decision on 2026-10-10. The current refactor may proceed without
-migrating or adding dedicated `final`-value tests. Keep production final-write
-behavior; keep shutdown, socket cleanup, ownership release, and re-acquisition
-tests. Existing protocol parsing/validation coverage does not need to be removed.
-
-Reason: gpio-sim restores its current pull level when the line request is
-released. Reading the value after disconnect or shutdown cannot prove that a
-`final` write occurred. See `.agent/gpio-sim-release-experiment.md` for the direct
-libgpiod experiment and `.agent/gpio-sim-test-feasibility.md` for the named inventory.
-
-- [ ] Restore dedicated final-batch compilation/broadcast and application tests.
-- [ ] Restore final-write assertions for disconnect, service shutdown, and SIGINT,
-      including combined outputs and omitted-final behavior in mixed smoke cases.
-- [ ] Choose a reliable observation method before re-enabling those assertions:
-      retain the request while checking application, or record writes before
-      release for full close-path coverage. Do not infer success from the
-      post-release pull value or add a production teardown delay solely for tests.
-
-During migration, explicitly mark retained final-only tests as ignored with a
-TODO reason, or track removed mock-dependent cases in the inventory. Mixed tests
-should continue exercising their initial/set/query/lifecycle assertions. Deferred
-coverage is not a passing test and is not a blocker for this refactor's acceptance.
+- Protocol trigger filtering beyond configured edge direction.
+- Resource coordination across GPIO and future I2C functionality.

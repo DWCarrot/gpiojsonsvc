@@ -34,15 +34,15 @@ Must succeed once per connection before `get` or `set`. A second successful init
 
 Supported parameters:
 
-- `input`: optional `bias` (`as_is`, `disabled`, `pull_up`, `pull_down`).
-- `output`: optional `drive` (`push_pull`, `open_drain`, `open_source`); optional `initial` and `final`, each an integer **0 or 1 applied to every pin in the entry**.
+- `input`: optional `bias` (`as_is`, `disabled`, `pull_up`, `pull_down`); omission leaves bias unchanged.
+- `output`: optional `drive` (`push_pull`, the default; `open_drain`; `open_source`); optional `initial` and `final`, each an integer **0 or 1 applied to every pin in the entry**.
 - `trigger`: optional `edge` (`rising`, the default; `falling`; `both`). Each pin produces its own events.
 
 There is no eight-pin limit on init groups. Each pin/physical location may appear only once across the entire init request, even when repeated entries would use the same parameters. Duplicate JSON init keys are also rejected. Unmapped pins, unavailable devices, and missing lines fail initialization. Devices are opened once per distinct configured path within the session.
 
-Omitting `initial` leaves the existing line value unchanged when requested. Omitting `final` skips a close write for that pin. To assign different initial/final values, use separate init entries. Address each pin individually in subsequent get/set requests.
+Omitting `initial` leaves the output value unspecified until an explicit set. Omitting `final` skips a close write for that pin. To assign different initial/final values, use separate init entries. Address each pin individually in subsequent get/set requests.
 
-Graceful close applies configured final values, then releases GPIO. This runs for disconnect, explicit session shutdown, service shutdown, command-channel closure, and response-write failure. A failed final write is logged and teardown continues; there is no close reply. Init validation is performed before requesting lines, but backend failures across multiple chips do not provide transactional rollback of initial writes.
+Graceful close attempts configured final values, then releases GPIO. The electrical level after release is not guaranteed. This runs for disconnect, explicit session shutdown, service shutdown, command-channel closure, and response-write failure. A failed final write is logged and teardown continues; there is no close reply. Init validation is performed before requesting lines, but backend failures across multiple chips do not provide transactional rollback of initial writes.
 
 Unknown init parameters, including the removed `pin` field, are rejected. There is no protocol `default` on outputs or `filter` on triggers.
 
@@ -90,9 +90,10 @@ apply to every mapped pin. Missing/non-string target, null/empty filters,
 non-string array entries, `|` expressions, and reserved names are protocol
 errors and close the connection through the existing transport error path.
 
-In mock mode, usage and consumer come from active requests in the shared
-backend, rather than persisted XML consumer attributes. See
-[mock_chip.md](mock_chip.md) for snapshot limitations.
+Queries resolve and deduplicate all selected exact names before GPIO I/O. Aliases
+share one location snapshot but retain their individual configured IDs. A group
+permits get/set only through names explicitly included in its initialization,
+even if another configured name aliases the same location.
 
 ## `get`
 

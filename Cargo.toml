@@ -3,6 +3,9 @@ name = "gpiojsonsvc"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-support = []
+
 [lints.clippy]
 # Add project-specific lint levels here.
 
@@ -18,8 +21,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 tokio-util = { version = "0.7", features = ["codec"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
-quick-xml = { version = "0.40.1", features = ["serialize"] }
-inotify = "0.11.1"
 nix = { version = "0.30", features = ["event", "fs", "poll", "signal"] }
 # Official libgpiod 2.x FFI (pkg-config `libgpiod` >= 2). Always a crate dep so
 # rust-analyzer includes `src/gpio/sys/*` in the module tree.
@@ -29,4 +30,13 @@ libgpiod-sys = "1"
 pkg-config = "0.3"
 
 [dev-dependencies]
+libtest-mimic = "=0.8.2"
 tempfile = "3"
+
+[[test]]
+name = "gpio_sim"
+harness = false
+
+[[test]]
+name = "smoke"
+harness = false
