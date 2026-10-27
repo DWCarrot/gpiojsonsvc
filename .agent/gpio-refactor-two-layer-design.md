@@ -1,9 +1,20 @@
 # GPIO interface and two-layer testing design
 
-Date: 2026-10-13. Revised: 2026-10-20. Status: implemented; root-only event/input runtime validation pending.
+The [2026-10-26 operation revision](gpio-without-layout-design.md) supersedes
+Layout storage, builder put signatures, and duplicate-target callback semantics
+in this document. It is implemented; the older descriptions below are historical.
+
+
+Concrete implementation layout was revised on 2026-10-25; see
+[gpio-module-layout-design.md](gpio-module-layout-design.md) for the implemented
+SysGPIO*/MockGPIO* names, backend operation types, weak pin identities,
+PinOffsetMap and per-chip event buffers. That document supersedes concrete
+storage/module examples below; the public behavioral contracts still apply.
+
+Date: 2026-10-13. Revised: 2026-10-21. Status: implemented; root-only event/input runtime validation pending.
 See [implementation progress and test accounting](gpio-refactor-implementation-plan.md).
 
-This document develops the [interface prototype](gpio-refactor-two-layer.ideals.md)
+This document develops the [interface prototype](ideals/gpio-refactor-two-layer.ideals.md)
 and the decisions in the [feasibility report](gpio-refactor-two-layer-feasibility.md).
 It supersedes the earlier proposal to remove every GPIO abstraction and migrate
 most caller tests to gpio-sim.
@@ -270,6 +281,24 @@ associated types alone do not distinguish two instances of the same group type.
 Builder traits expose construction methods, not execution or raw FFI resources.
 Operations own their preparation data and attachments, never a live request or
 resource lease that would delay group drop.
+
+The sys layer stays close to the C API: object methods, native libgpiod types,
+RAII, safe slice-length checks, and error conversion. High-level option/metadata
+conversion belongs to the real implementation. Sys value reads fill a supplied
+native slice; writes take a supplied native slice. Sys edge reads fill their C
+buffer and expose borrowed records instead of allocating intermediate event vectors.
+
+During get/set `put`, prepare per-chip deduplicated offsets, value slots, read
+buffers, and attachment indices. Real plans store native `gpiod_line_value`
+integers and encode set values at construction; mock plans store `PinValue`.
+Both instantiate shared pure planners with their implementation's representation.
+Execution passes those buffers directly to the request methods, without grouping,
+conversion vectors, or other additional Rust allocations on the successful real
+get/set path. Single-pin real get/set uses stack buffers. Error construction,
+caller callbacks, and mock observation may allocate. Validate every native read
+value in a chip batch before publishing success callbacks; invalid native values
+fail that chip and stop later chips under the existing callback contract.
+
 
 ## Pin and operation contracts
 
@@ -753,7 +782,7 @@ src/gpio/
   batch.rs        operation traits and reusable planning/attachment helpers
   real.rs         RealDevice, RealGroup, RealPin and real operation types
   events.rs       private readiness/nonblocking read helpers and owned conversion
-  sys/            private concrete RAII libgpiod wrappers and conversion
+  sys/            public concrete RAII libgpiod wrappers; private pointer fields
   mock.rs         in-memory device/group, MockPin, mock operations and MockProbe
 ```
 

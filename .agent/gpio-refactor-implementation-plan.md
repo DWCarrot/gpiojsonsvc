@@ -100,3 +100,87 @@ shared pure planner types instantiated with their distinct pin types. No raw
 FFI objects live in plans. The small concrete sys implementation is consolidated
 in sys/mod.rs and event polling in real.rs instead of splitting helpers into an
 additional events.rs. Both implementations retain their own execution/state.
+
+
+## Follow-up: thin sys wrappers and prepared native buffers (2026-10-21)
+
+- Moved GPIO option, metadata, value, and owned-event conversion out of sys.
+  Its wrappers now expose libgpiod object methods/native types, RAII, checked
+  caller-provided slices, and error conversion. Event records borrow their C
+  buffer; the real group copies them straight into the public event batch.
+- Get/set builders prepare chip groups, deduplicated offsets, native value/read
+  buffers and callback indices during `put`. Real operations select native
+  libgpiod integers; the mock selects PinValue through the shared pure planners.
+  No temporary grouping or value-conversion vectors are built at execution.
+- Single-pin real get/set uses stack arrays. Raw read data is validated for the
+  entire chip before success callbacks, with a regression for invalid sentinel
+  values, duplicate callbacks, and stopping later chips.
+- The new gpio-sim allocation test passed: successful prepared cross-chip get/set
+  and single-pin get/set allocate zero additional Rust buffers during execution.
+  Counting excludes operation construction and other test threads. User callbacks,
+  failure construction, and mock recording are not covered by that guarantee.
+- `cargo test --offline --all-features` outside the sandbox: 105 passed,
+  4 root-only cases ignored (93 unit, 5 CLI, 1 external mock-support,
+  4 real GPIO and 2 executable smoke cases).
+- `cargo clippy --offline --all-targets --all-features -- -D warnings` passed.
+  Root input/edge execution remains pending, as recorded above.
+
+## Follow-up: backend modules and weak pins (2026-10-25)
+
+Implemented the reviewed [module revision](gpio-module-layout-design.md):
+
+1. Moved traits into gpio/mod.rs, raw wrappers into sys/wrapper.rs, production
+   implementation into sys/, and mock implementation into mock/. Concrete GPIO
+   types now use SysGPIO*/MockGPIO* names; updated all repository callers.
+2. Added per-chip request/buffer ownership, private PinOffsetMap, weak sys pins,
+   and minimal name/direction PinInner. Group name lookup scans initialized pins.
+3. Replaced shared get/set planners and PlanPin with backend-specific operation
+   structs. Shared pure init compilation remains behind distinct init types.
+   Mock pins use weak group-owned names; probe state and observation are separate.
+4. Added ownership/identity regressions and updated architecture documentation.
+
+## Validation (2026-10-25)
+
+- `cargo test --offline --all-features` outside the sandbox: 109 passed,
+  4 root-only input/edge cases ignored. This includes 96 unit tests, 5 CLI tests,
+  4 gpio-sim cases, 1 external mock-support case, 2 service smoke cases and
+  1 compile-fail doctest.
+- Existing gpio-sim allocation checks passed for prepared cross-chip operations
+  and direct single-pin operations. Extended release/reacquisition coverage
+  rejects stale sys handles and plans while preserving old handle hashes.
+- Mock regression tests verify weak name expiry despite retained plans/events/
+  records, stable identity after drop, and rejection by replacement groups.
+- Formatting, strict all-target/all-feature Clippy and diff whitespace checks
+  passed. No simulator topology lifecycle operations were performed.
+- Running the gpio-sim executable with `sudo -n` could not proceed because sudo
+  requires a password. Root input/edge and trigger smoke validation remains
+  pending; the normal-user run does not validate those paths.
+
+## Follow-up: operations without Layout (2026-10-26)
+
+Implemented [the approved revision](gpio-without-layout-design.md), including the
+last-put-wins clarification for both get and set:
+
+- Removed all three GPIO Layout types. Initialization consumes owned InitChip /
+  InitLine entries, while live sys/mock groups own authoritative metadata.
+- Both put methods now take a temporary group reference. Plans retain only their
+  group ID and prepared batches; they never retain a group borrow.
+- Each unique target has one aligned attachment; later puts replace it and sets
+  also replace the value. Removed ConflictingWrite and obsolete fanout tests.
+- Updated callers and aggregated repeated protocol read destinations into one
+  attachment, preserving ordered protocol response values.
+
+## Validation (2026-10-26)
+
+- `cargo test --offline --all-features` outside the sandbox: 110 passed,
+  4 root-only input/edge cases skipped (97 unit, 5 CLI, 4 gpio-sim,
+  1 external mock, 2 service smoke, 1 compile-fail doctest passed).
+- Sys prepared get/set and direct single-pin allocation checks passed, including
+  latest-only read callbacks and replacement of a previously prepared write.
+- Mock tests verify immediate destruction of replaced attachments, rejection of
+  wrong groups/pins/directions without changing valid plans, and owned plans
+  coexisting with mutable event polling. Repeated protocol read positions remain
+  covered by the session round-trip test.
+- `cargo fmt --all --check`, strict all-target/all-feature Clippy, and diff
+  whitespace checks passed. Root-only event/input execution remains unverified
+  in this run. No simulator lifecycle changes were performed.

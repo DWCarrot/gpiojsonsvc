@@ -14,11 +14,13 @@ use tokio::net::unix::OwnedReadHalf;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::process::Child;
 use tokio::process::Command;
+
 struct Service {
     child: Child,
     socket: PathBuf,
     _dir: tempfile::TempDir,
 }
+
 impl Service {
     async fn start(f: &support::Fixture) -> Self {
         let dir = tempfile::TempDir::new().unwrap();
@@ -63,6 +65,7 @@ impl Service {
         .unwrap();
         service
     }
+
     async fn connect(&self) -> Client {
         let (r, w) = UnixStream::connect(&self.socket)
             .await
@@ -73,6 +76,7 @@ impl Service {
             reader: BufReader::new(r).lines(),
         }
     }
+
     async fn stop(&mut self) {
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(self.child.id().unwrap() as i32),
@@ -87,6 +91,7 @@ impl Service {
         assert!(!self.socket.exists());
     }
 }
+
 impl Drop for Service {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
@@ -98,16 +103,19 @@ impl Drop for Service {
         }
     }
 }
+
 struct Client {
     writer: OwnedWriteHalf,
     reader: tokio::io::Lines<BufReader<OwnedReadHalf>>,
 }
+
 impl Client {
     async fn send(&mut self, r: Value) {
         let mut bytes = serde_json::to_vec(&r).unwrap();
         bytes.push(b'\n');
         self.writer.write_all(&bytes).await.unwrap();
     }
+
     async fn recv(&mut self) -> Value {
         serde_json::from_str(
             &tokio::time::timeout(Duration::from_secs(3), self.reader.next_line())
@@ -118,6 +126,7 @@ impl Client {
         )
         .unwrap()
     }
+
     async fn rpc(&mut self, r: Value) -> Value {
         let id = r["id"].clone();
         self.send(r).await;
@@ -126,6 +135,7 @@ impl Client {
         response
     }
 }
+
 fn main() {
     let cases = vec![
         support::simulator("uds_cross_chip_get_set_steps_and_validation", false, |f| {
@@ -159,8 +169,8 @@ fn main() {
     tokio::time::timeout(Duration::from_secs(2),async{loop{let r=observer.rpc(json!({"id":"retry","action":"init","target":{"A":{"mode":"output","initial":0}}})).await;if r["status"]=="ok"{break;}tokio::time::sleep(Duration::from_millis(10)).await;}}).await.unwrap();
     service.stop().await;
     use gpiojsonsvc::gpio::GPIODevice;
-    use gpiojsonsvc::gpio::real::RealDevice;
-    let d=RealDevice::new(&f.mappings()).unwrap();assert!(!d.inspect(&["A"]).unwrap()[0].used);
+    use gpiojsonsvc::gpio::sys::SysGPIODevice;
+    let d=SysGPIODevice::new(&f.mappings()).unwrap();assert!(!d.inspect(&["A"]).unwrap()[0].used);
  });
             },
         ),

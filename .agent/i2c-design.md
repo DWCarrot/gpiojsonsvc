@@ -1,7 +1,7 @@
 # I²C design for review
 
 Status: proposal, 2026-10-07. No implementation is authorized by this draft.
-The original [ideas](i2c.ideals.md) remain unchanged. These documents describe
+The original [ideas](ideals/i2c.ideals.md) remain unchanged. These documents describe
 proposed behavior, not the current protocol.
 
 ## Reading order

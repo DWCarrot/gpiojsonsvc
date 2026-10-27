@@ -7,17 +7,21 @@ use crate::protocol::request::SetStepRequest;
 use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::time::Instant;
+
 struct Step<S> {
     lag: Duration,
     op: S,
 }
+
 pub struct PendingCompiledSteps<S>(VecDeque<Step<S>>);
+
 pub struct PendingSetSequence<S: SetOperation<()>> {
     token: u64,
     request_id: String,
     started: Instant,
     steps: VecDeque<Step<S>>,
 }
+
 impl<S: SetOperation<()>> PendingSetSequence<S> {
     pub fn compile_steps<'a, G: GPIOGroup<Set<()> = S>>(
         group: &G,
@@ -37,6 +41,7 @@ impl<S: SetOperation<()>> PendingSetSequence<S> {
         }
         Ok(PendingCompiledSteps(compiled))
     }
+
     pub fn start(
         token: u64,
         request_id: String,
@@ -50,21 +55,27 @@ impl<S: SetOperation<()>> PendingSetSequence<S> {
             steps: steps.0,
         }
     }
+
     pub fn token(&self) -> u64 {
         self.token
     }
+
     pub fn matches_token(&self, token: u64) -> bool {
         self.token == token
     }
+
     pub fn request_id(&self) -> &str {
         &self.request_id
     }
+
     pub fn take_batch(&mut self) -> Option<S> {
         self.steps.pop_front().map(|s| s.op)
     }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.steps.front().map(|s| self.started + s.lag)
     }
+
     pub fn is_complete(&self) -> bool {
         self.steps.is_empty()
     }

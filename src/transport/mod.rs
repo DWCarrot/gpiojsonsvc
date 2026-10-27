@@ -18,7 +18,9 @@ pub struct ServerConfig {
 
 pub trait ConnectionError: std::error::Error {
     fn is_protocol_error(&self) -> bool;
+
     fn is_transport_error(&self) -> bool;
+
     fn try_into_io_error(self) -> Result<std::io::Error, Self>
     where
         Self: Sized;
@@ -109,8 +111,8 @@ mod tests {
     use futures::stream;
 
     use crate::gpio::PinValue;
-    use crate::gpio::mock::MockDevice;
     use crate::gpio::mock::MockFixture;
+    use crate::gpio::mock::MockGPIODevice;
     use crate::protocol::common::ArrayMap;
     use crate::protocol::request::PinConfigRequest;
     use crate::protocol::request::PinSelector;
@@ -233,7 +235,7 @@ mod tests {
         let (handle, reactor_join) = SessionReactor::spawn(
             42,
             std::sync::Arc::new(
-                MockDevice::new(
+                MockGPIODevice::new(
                     config.gpiod_pins(),
                     MockFixture {
                         chips: config
@@ -313,7 +315,7 @@ mod tests {
         let (handle, reactor_join) = SessionReactor::spawn(
             43,
             std::sync::Arc::new(
-                MockDevice::new(
+                MockGPIODevice::new(
                     config.gpiod_pins(),
                     MockFixture {
                         chips: config

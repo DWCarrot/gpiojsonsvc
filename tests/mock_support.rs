@@ -10,12 +10,13 @@ use gpiojsonsvc::gpio::OutputOptions;
 use gpiojsonsvc::gpio::PinValue;
 use gpiojsonsvc::gpio::SetOperation;
 use gpiojsonsvc::gpio::mock::FailurePoint;
-use gpiojsonsvc::gpio::mock::MockDevice;
 use gpiojsonsvc::gpio::mock::MockFixture;
+use gpiojsonsvc::gpio::mock::MockGPIODevice;
 use gpiojsonsvc::gpio::mock::MockOperationKind;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+
 #[test]
 fn external_caller_can_build_operations_observe_and_inject_failure() {
     let pins = BTreeMap::from([(
@@ -26,7 +27,7 @@ fn external_caller_can_build_operations_observe_and_inject_failure() {
             line: 0,
         },
     )]);
-    let (device, probe) = MockDevice::new(
+    let (device, probe) = MockGPIODevice::new(
         &pins,
         MockFixture {
             chips: BTreeMap::from([("chip".into(), vec![PinValue::Inactive])]),
@@ -48,10 +49,20 @@ fn external_caller_can_build_operations_observe_and_inject_failure() {
         })
         .unwrap();
     let mut set = group.new_set_op();
-    set.put(&group.pin("OUT").unwrap(), PinValue::Active, "first")
-        .unwrap();
-    set.put(&group.pin("OUT").unwrap(), PinValue::Active, "second")
-        .unwrap();
+    set.put(
+        &group,
+        &group.pin("OUT").unwrap(),
+        PinValue::Active,
+        "first",
+    )
+    .unwrap();
+    set.put(
+        &group,
+        &group.pin("OUT").unwrap(),
+        PinValue::Active,
+        "second",
+    )
+    .unwrap();
     let mut callbacks = Vec::new();
     group
         .set_batch(set, |r, a| {
@@ -59,7 +70,7 @@ fn external_caller_can_build_operations_observe_and_inject_failure() {
             callbacks.push(a);
         })
         .unwrap();
-    assert_eq!(callbacks, vec!["first", "second"]);
+    assert_eq!(callbacks, vec!["second"]);
     probe
         .fail_next(
             FailurePoint::SetChip("chip".into()),

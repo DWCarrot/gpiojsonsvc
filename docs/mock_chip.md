@@ -2,17 +2,20 @@
 
 The former XML mock implementation has been removed. A running development
 service uses gpio-sim through the real GPIO implementation. Caller tests use
-`gpio::mock::{MockDevice, MockFixture, MockProbe}` from `cfg(test)` or the
+`gpio::mock::{MockGPIODevice, MockFixture, MockProbe}` from `cfg(test)` or the
 `test-support` Cargo feature.
 
-`MockDevice::new(&pin_mappings, fixture)` returns a device and retained probe.
+`MockGPIODevice::new(&pin_mappings, fixture)` returns a device and retained probe.
 The fixture is a map of private test chip paths to dense vectors of external
 input levels. Pin names resolve only through the configured mapping; mock paths
 are test identifiers and are never opened as files. Devices cloned from one
 fixture share line ownership; separately constructed fixtures remain isolated.
 
 Use the common init/get/set operation traits and `GPIOGroup::poll_events` to
-exercise callers. The probe provides:
+exercise callers. Pass the live group to each builder append, for example
+`op.put(&group, &pin, value, attachment)`. Repeated get/set targets replace their
+attachment; repeated sets also replace the value. Only the retained attachment
+receives a callback when that target executes. The probe provides:
 
 - `snapshot()` — named line metadata and known logical/physical values;
 - `take_operations()` — drain the default in-memory operation recorder;
@@ -26,7 +29,9 @@ Bias/drive are recorded configuration; the mock does not simulate their electric
 effects. Active-low conversion and edge filtering follow the common contract.
 
 Operation records distinguish attempted/completed chip sets, gets, inspection,
-successful group creation, and drop. Pins in those records retain identity only.
+successful group creation, and drop. Pins in those records retain weak allocation identities only. Their equality
+and hash remain stable after group drop, but they do not retain name contents
+or line ownership.
 To verify final-write behavior, assert the matching set records precede the
 `Dropped` record; do not infer final application from a post-release snapshot.
 

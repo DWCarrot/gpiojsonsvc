@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use gpiojsonsvc::config::GPIODPinSpec;
 use gpiojsonsvc::gpio::GPIODevice;
-use gpiojsonsvc::gpio::real::RealDevice;
+use gpiojsonsvc::gpio::sys::SysGPIODevice;
 use libtest_mimic::Completion;
 use libtest_mimic::Failed;
 use libtest_mimic::Trial;
@@ -15,16 +15,19 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
+
 pub struct Fixture {
     pub chips: Vec<PathBuf>,
     pub sysfs: Vec<PathBuf>,
     _lock: Flock<File>,
     pulls: Vec<(PathBuf, String)>,
 }
+
 fn required(input: bool) -> bool {
     std::env::var_os("GPIOJSONSVC_REQUIRE_GPIO_SIM").is_some_and(|s| s == "1")
         || input && std::env::var_os("GPIOJSONSVC_REQUIRE_GPIO_SIM_INPUT").is_some_and(|s| s == "1")
 }
+
 fn component(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -33,6 +36,7 @@ fn component(value: &str) -> bool {
         && value != "."
         && value != ".."
 }
+
 impl Fixture {
     fn discover(input: bool) -> Result<Self, String> {
         let state_path = Path::new("/run/gpiojsonsvc-gpio-sim/state.json");
@@ -108,7 +112,7 @@ impl Fixture {
             fixture.chips.push(PathBuf::from(link));
             fixture.sysfs.push(sysfs);
         }
-        let d = RealDevice::new(&fixture.mappings()).map_err(|e| e.to_string())?;
+        let d = SysGPIODevice::new(&fixture.mappings()).map_err(|e| e.to_string())?;
         d.validate_mappings().map_err(|e| e.to_string())?;
         if input {
             if unsafe { nix::libc::geteuid() } != 0 {
@@ -128,6 +132,7 @@ impl Fixture {
         }
         Ok(fixture)
     }
+
     pub fn mappings(&self) -> BTreeMap<String, GPIODPinSpec> {
         [
             ("A", 0, 1),
@@ -150,12 +155,14 @@ impl Fixture {
         })
         .collect()
     }
+
     pub fn value(&self, chip: usize, offset: usize) -> String {
         std::fs::read_to_string(self.sysfs[chip].join(format!("sim_gpio{offset}/value")))
             .unwrap()
             .trim()
             .to_owned()
     }
+
     pub fn input(&self, chip: usize, offset: usize, high: bool) {
         std::fs::write(
             self.sysfs[chip].join(format!("sim_gpio{offset}/pull")),
@@ -164,6 +171,7 @@ impl Fixture {
         .unwrap();
     }
 }
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         for (path, value) in &self.pulls {
@@ -177,6 +185,7 @@ impl Drop for Fixture {
         }
     }
 }
+
 pub fn simulator(name: &str, input: bool, case: impl FnOnce(Fixture) + Send + 'static) -> Trial {
     Trial::ignorable_test(name, move || {
         let fixture = match Fixture::discover(input) {
@@ -193,6 +202,7 @@ pub fn simulator(name: &str, input: bool, case: impl FnOnce(Fixture) + Send + 's
         Ok(Completion::Completed)
     })
 }
+
 pub fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

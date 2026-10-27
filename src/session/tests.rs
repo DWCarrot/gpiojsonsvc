@@ -16,43 +16,56 @@ use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
 #[derive(Debug)]
 struct SinkError;
+
 impl std::fmt::Display for SinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "test response receiver closed")
     }
 }
+
 impl std::error::Error for SinkError {}
+
 impl crate::transport::ConnectionError for SinkError {
     fn is_protocol_error(&self) -> bool {
         false
     }
+
     fn is_transport_error(&self) -> bool {
         true
     }
+
     fn try_into_io_error(self) -> Result<std::io::Error, Self> {
         Ok(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
     }
 }
+
 struct TestSink(mpsc::UnboundedSender<ResponseMessage>);
+
 impl Sink<ResponseMessage> for TestSink {
     type Error = SinkError;
+
     fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SinkError>> {
         Poll::Ready(Ok(()))
     }
+
     fn start_send(self: Pin<&mut Self>, r: ResponseMessage) -> Result<(), SinkError> {
         self.0.send(r).map_err(|_| SinkError)
     }
+
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SinkError>> {
         Poll::Ready(Ok(()))
     }
+
     fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), SinkError>> {
         Poll::Ready(Ok(()))
     }
 }
+
 fn fixture() -> (
-    Arc<MockDevice>,
+    Arc<MockGPIODevice>,
     MockProbe,
     Arc<BTreeMap<String, GPIODPinSpec>>,
 ) {
@@ -75,7 +88,7 @@ fn fixture() -> (
         )
     })
     .collect();
-    let (d, p) = MockDevice::new(
+    let (d, p) = MockGPIODevice::new(
         &pins,
         MockFixture {
             chips: [
@@ -89,6 +102,7 @@ fn fixture() -> (
     .unwrap();
     (Arc::new(d), p, Arc::new(pins))
 }
+
 struct Harness {
     handle: SessionHandle,
     responses: mpsc::UnboundedReceiver<ResponseMessage>,
@@ -96,8 +110,9 @@ struct Harness {
     events: SystemEvent,
     probe: MockProbe,
 }
+
 impl Harness {
-    fn start(d: Arc<MockDevice>, p: MockProbe, c: Arc<BTreeMap<String, GPIODPinSpec>>) -> Self {
+    fn start(d: Arc<MockGPIODevice>, p: MockProbe, c: Arc<BTreeMap<String, GPIODPinSpec>>) -> Self {
         let (tx, responses) = mpsc::unbounded_channel();
         let events = SystemEvent::new();
         let (handle, join) = SessionReactor::spawn_with_events(
@@ -116,10 +131,12 @@ impl Harness {
             probe: p,
         }
     }
+
     fn new() -> Self {
         let (d, p, c) = fixture();
         Self::start(d, p, c)
     }
+
     async fn send(&self, request: Value) {
         self.handle
             .sender()
@@ -129,6 +146,7 @@ impl Harness {
             .await
             .unwrap();
     }
+
     async fn recv(&mut self) -> Value {
         serde_json::to_value(
             tokio::time::timeout(Duration::from_secs(2), self.responses.recv())
@@ -138,6 +156,7 @@ impl Harness {
         )
         .unwrap()
     }
+
     async fn rpc(&mut self, request: Value) -> Value {
         let id = request["id"].clone();
         self.send(request).await;
@@ -145,9 +164,11 @@ impl Harness {
         assert_eq!(r["id"], id);
         r
     }
+
     async fn init(&mut self) -> Value {
         self.rpc(json!({"id":"init","action":"init","target":{"A|B":{"mode":"output","initial":0,"final":1},"IN|IN2":{"mode":"input"}}})).await
     }
+
     async fn close(self, command: ReactorCommand) {
         let _ = self.handle.sender().send(command).await;
         tokio::time::timeout(Duration::from_secs(2), self.join)
@@ -156,6 +177,7 @@ impl Harness {
             .unwrap();
     }
 }
+
 #[tokio::test]
 async fn init_get_immediate_set_and_query_round_trip() {
     let mut h = Harness::new();
@@ -187,6 +209,7 @@ async fn init_get_immediate_set_and_query_round_trip() {
     assert_eq!(h.init().await["status"], "error");
     h.close(ReactorCommand::TransportClosed).await;
 }
+
 #[tokio::test]
 async fn wrong_modes_combined_names_and_uninitialized_aliases_are_rejected() {
     let mut h = Harness::new();
@@ -204,6 +227,7 @@ async fn wrong_modes_combined_names_and_uninitialized_aliases_are_rejected() {
     assert!(request.is_err());
     h.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn overlapping_init_and_unmapped_names_do_not_acquire_lines() {
     let mut h = Harness::new();
@@ -221,6 +245,7 @@ async fn overlapping_init_and_unmapped_names_do_not_acquire_lines() {
     assert_eq!(h.init().await["status"], "ok");
     h.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn complete_sequence_is_validated_before_first_write() {
     let mut h = Harness::new();
@@ -239,6 +264,7 @@ async fn complete_sequence_is_validated_before_first_write() {
     );
     h.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn sequence_order_query_get_and_set_in_progress() {
     let mut h = Harness::new();
@@ -280,6 +306,7 @@ async fn sequence_order_query_get_and_set_in_progress() {
     assert_eq!(a[1][0].1, PinValue::Inactive);
     h.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn disconnect_cancels_pending_sequence_and_sets_finals_before_drop() {
     let mut h = Harness::new();
@@ -293,6 +320,7 @@ async fn disconnect_cancels_pending_sequence_and_sets_finals_before_drop() {
     h.close(ReactorCommand::TransportClosed).await;
     assert_finals_before_drop(&p);
 }
+
 fn assert_finals_before_drop(p: &MockProbe) {
     let ops = p.take_operations();
     let drop_at = ops
@@ -317,6 +345,7 @@ fn assert_finals_before_drop(p: &MockProbe) {
     );
     assert!(!p.snapshot().lines["A"].info.used);
 }
+
 #[tokio::test]
 async fn service_shutdown_applies_finals_before_release() {
     let mut h = Harness::new();
@@ -330,6 +359,7 @@ async fn service_shutdown_applies_finals_before_release() {
         .unwrap();
     assert_finals_before_drop(&p);
 }
+
 #[tokio::test]
 async fn final_write_failure_still_releases_group() {
     let mut h = Harness::new();
@@ -348,6 +378,7 @@ async fn final_write_failure_still_releases_group() {
             .any(|o| matches!(o.kind, MockOperationKind::Dropped { .. }))
     );
 }
+
 #[tokio::test]
 async fn trigger_event_preserves_init_id_and_commands_continue_after_event_error() {
     let mut h = Harness::new();
@@ -379,6 +410,7 @@ async fn trigger_event_preserves_init_id_and_commands_continue_after_event_error
     );
     h.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn shared_device_exclusivity_query_and_reacquisition() {
     let (d, p, c) = fixture();
@@ -394,6 +426,7 @@ async fn shared_device_exclusivity_query_and_reacquisition() {
     assert_eq!(second.init().await["status"], "ok");
     second.close(ReactorCommand::Shutdown).await;
 }
+
 #[tokio::test]
 async fn omitted_initial_then_explicit_set_and_no_final_write() {
     let mut h = Harness::new();
@@ -421,6 +454,7 @@ async fn omitted_initial_then_explicit_set_and_no_final_write() {
             .any(|o| matches!(o.kind, MockOperationKind::SetAttempt { .. }))
     );
 }
+
 #[tokio::test]
 async fn channel_closure_and_response_failure_end_reactor() {
     let h = Harness::new();
@@ -474,6 +508,7 @@ fn init_uses_custom_consumer_and_rejects_invalid_parameters_before_io() {
     assert!(InitializedSession::initialize("bad".into(), &invalid, &*d, "custom").is_err());
     assert!(p.take_operations().is_empty());
 }
+
 #[tokio::test]
 async fn stale_sequence_wakes_are_ignored_without_replies() {
     let mut h = Harness::new();

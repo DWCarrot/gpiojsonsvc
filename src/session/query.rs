@@ -7,6 +7,7 @@ use crate::protocol::response::GpioDirection;
 use crate::protocol::response::GpioPinInfo;
 use crate::protocol::response::QueryResultPayload;
 use std::collections::BTreeMap;
+
 pub fn collect_gpio_info<'a, D: GPIODevice>(
     device: &D,
     config: &'a dyn SessionConfig,

@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 ```
 
+Separate type definitions (`struct`, `enum`, `union`, `trait`, and `type`), `impl` blocks, and function/method definitions with one blank line. This includes consecutive methods in traits and `impl` blocks. Blank lines between consecutive associated type declarations within a trait are optional; keep a blank line between the type declarations and the following method. Keep each item's doc comments and attributes directly attached to it, placing the separating blank line before them. Do not add blank lines immediately inside a block's opening or closing brace.
+
 ## Testing
 
 Add Rust tests alongside the module under test or in `tests/` for integration behavior. Name tests for the behavior they verify, such as `rejects_unknown_pin`. Run `cargo test` after Rust changes and the Python test command after changing the debug client. Use the mock backend and fixtures for GPIO behavior that does not require hardware.

@@ -1,3 +1,5 @@
+use super::GPIOPin;
+
 pub type GPIOResult<T> = Result<T, GPIOError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,12 +59,6 @@ pub struct OutputOptions {
     pub initial: Option<PinValue>,
 }
 
-/// An owned identifier; cloning it never extends GPIO request lifetime.
-pub trait GPIOPin:
-    Clone + std::fmt::Debug + Eq + std::hash::Hash + Send + Sync + Unpin + 'static
-{
-}
-
 #[derive(Debug, Clone)]
 pub struct PinInfo {
     pub name: String,
@@ -96,7 +92,6 @@ pub enum GPIOErrorKind {
     UnmappedPin,
     UnknownPin,
     DuplicateLocation,
-    ConflictingWrite,
     WrongDevice,
     WrongGroup,
     NotReadable,
@@ -110,6 +105,7 @@ pub enum GPIOErrorKind {
     Io,
     Internal,
 }
+
 impl GPIOError {
     pub(crate) fn new(kind: GPIOErrorKind, operation: &'static str) -> Self {
         Self {
@@ -119,10 +115,12 @@ impl GPIOError {
             source: None,
         }
     }
+
     pub(crate) fn pin(mut self, pin: &str) -> Self {
         self.pin = Some(pin.to_owned());
         self
     }
+
     pub(crate) fn io(operation: &'static str, error: std::io::Error) -> Self {
         let kind = match error.raw_os_error() {
             Some(nix::libc::EBUSY) => GPIOErrorKind::Busy,
@@ -138,6 +136,7 @@ impl GPIOError {
         }
     }
 }
+
 impl std::fmt::Display for GPIOError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "GPIO {}: {:?}", self.operation, self.kind)?;
@@ -150,6 +149,7 @@ impl std::fmt::Display for GPIOError {
         Ok(())
     }
 }
+
 impl std::error::Error for GPIOError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source

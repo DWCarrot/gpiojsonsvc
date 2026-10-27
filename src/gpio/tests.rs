@@ -9,7 +9,8 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
 use std::task::Waker;
-fn fixture() -> (MockDevice, MockProbe) {
+
+fn fixture() -> (MockGPIODevice, MockProbe) {
     let mappings = [
         ("A", "chip0", 0),
         ("B", "chip1", 1),
@@ -29,7 +30,7 @@ fn fixture() -> (MockDevice, MockProbe) {
         )
     })
     .collect();
-    MockDevice::new(
+    MockGPIODevice::new(
         &mappings,
         MockFixture {
             chips: [
@@ -43,15 +44,18 @@ fn fixture() -> (MockDevice, MockProbe) {
     )
     .unwrap()
 }
-fn outputs(device: &MockDevice) -> MockGroup {
+
+fn outputs(device: &MockGPIODevice) -> MockGPIOGroup {
     let mut op = device.new_init_op::<()>();
     op.output("A", OutputOptions::default(), ()).unwrap();
     op.output("B", OutputOptions::default(), ()).unwrap();
     device.create(op, "test", |_, ()| {}).unwrap()
 }
+
 fn injected() -> GPIOError {
     GPIOError::new(GPIOErrorKind::Io, "injected")
 }
+
 #[test]
 fn exact_names_aliases_and_group_identity() {
     let (d, p) = fixture();
@@ -60,7 +64,7 @@ fn exact_names_aliases_and_group_identity() {
     assert!(g.pin("a").is_err());
     let pin = g.pin("A").unwrap();
     let mut stale = g.new_set_op();
-    stale.put(&pin, PinValue::Active, ()).unwrap();
+    stale.put(&g, &pin, PinValue::Active, ()).unwrap();
     drop(g);
     let g = outputs(&d);
     assert_ne!(g.pin("A").unwrap(), pin);
@@ -75,18 +79,69 @@ fn exact_names_aliases_and_group_identity() {
     assert_eq!(d.inspect(&["alias", "A", "alias"]).unwrap().len(), 2);
     assert!(p.snapshot().lines["A"].info.used);
 }
+
 #[test]
-fn failed_append_preserves_plan_and_conflicting_write_has_no_io() {
+fn weak_mock_pins_and_plans_survive_release_without_reusing_identity() {
+    use std::collections::HashMap;
+
+    let (device, probe) = fixture();
+    let group = outputs(&device);
+    let pin = group.pin("A").unwrap();
+    let lookup = HashMap::from([(pin.clone(), "original")]);
+    let mut retained = group.new_set_op();
+    retained.put(&group, &pin, PinValue::Active, ()).unwrap();
+    drop(group);
+
+    assert_eq!(lookup.get(&pin), Some(&"original"));
+    assert!(!probe.snapshot().lines["A"].info.used);
+    assert!(probe.take_operations().iter().any(|op| {
+        matches!(&op.kind, MockOperationKind::Dropped { pins } if pins.contains(&pin))
+    }));
+
+    let replacement = outputs(&device);
+    let new_pin = replacement.pin("A").unwrap();
+    assert!(!lookup.contains_key(&new_pin));
+    assert_eq!(
+        replacement
+            .set_batch(retained, |_, ()| panic!("foreign callback"))
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::WrongGroup
+    );
+    assert_eq!(
+        replacement
+            .new_set_op()
+            .put(&replacement, &pin, PinValue::Active, ())
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::WrongGroup
+    );
+    assert_eq!(
+        probe
+            .fail_next(FailurePoint::EventRead(pin), injected())
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::WrongGroup
+    );
+}
+
+#[test]
+fn failed_append_preserves_plan_and_repeated_write_replaces_value() {
     let (d, p) = fixture();
     let g = outputs(&d);
     p.take_operations();
     let mut op = g.new_set_op();
-    op.put(&g.pin("A").unwrap(), PinValue::Active, 0).unwrap();
+    op.put(&g, &g.pin("A").unwrap(), PinValue::Active, 0)
+        .unwrap();
+    op.put(&g, &g.pin("A").unwrap(), PinValue::Inactive, 1)
+        .unwrap();
+    let (other_device, _) = fixture();
+    let other = outputs(&other_device);
     assert_eq!(
-        op.put(&g.pin("A").unwrap(), PinValue::Inactive, 1)
+        op.put(&other, &other.pin("A").unwrap(), PinValue::Active, 2)
             .unwrap_err()
             .kind,
-        GPIOErrorKind::ConflictingWrite
+        GPIOErrorKind::WrongGroup
     );
     assert!(p.take_operations().is_empty());
     let mut called = Vec::new();
@@ -95,8 +150,13 @@ fn failed_append_preserves_plan_and_conflicting_write_has_no_io() {
         called.push(a)
     })
     .unwrap();
-    assert_eq!(called, vec![0]);
+    assert_eq!(called, vec![1]);
+    assert_eq!(
+        p.snapshot().lines["A"].logical_value,
+        Some(PinValue::Inactive)
+    );
 }
+
 #[test]
 fn init_wrong_catalog_duplicate_and_empty_fail_before_acquisition() {
     let (d, p) = fixture();
@@ -116,6 +176,7 @@ fn init_wrong_catalog_duplicate_and_empty_fail_before_acquisition() {
     );
     assert!(p.take_operations().is_empty());
 }
+
 #[test]
 fn later_chip_create_failure_releases_earlier_chip_without_callbacks() {
     let (d, p) = fixture();
@@ -129,27 +190,30 @@ fn later_chip_create_failure_releases_earlier_chip_without_callbacks() {
     assert!(!p.snapshot().lines["A"].info.used);
     let _g = outputs(&d);
 }
+
 #[test]
-fn batch_failure_fanout_and_earlier_writes_are_retained() {
+fn batch_failure_reports_latest_attachments_and_retains_earlier_writes() {
     let (d, p) = fixture();
     let g = outputs(&d);
     let mut op = g.new_set_op();
     for (name, a) in [("B", 2), ("A", 0), ("B", 3), ("A", 1)] {
-        op.put(&g.pin(name).unwrap(), PinValue::Active, a).unwrap();
+        op.put(&g, &g.pin(name).unwrap(), PinValue::Active, a)
+            .unwrap();
     }
     p.fail_next(FailurePoint::SetChip("chip1".into()), injected())
         .unwrap();
     let mut seen = Vec::new();
     assert!(g.set_batch(op, |r, a| seen.push((a, r.is_ok()))).is_err());
-    assert_eq!(seen, vec![(0, true), (1, true), (2, false), (3, false)]);
+    assert_eq!(seen, vec![(1, true), (3, false)]);
     assert_eq!(
         p.snapshot().lines["A"].logical_value,
         Some(PinValue::Active)
     );
     assert_eq!(p.snapshot().lines["B"].logical_value, None);
 }
+
 #[test]
-fn duplicate_get_attachments_read_once_and_non_send_attachments_work() {
+fn repeated_get_replaces_attachment_and_non_send_attachments_work() {
     let (d, p) = fixture();
     let mut init = d.new_init_op();
     let rc = std::rc::Rc::new(5);
@@ -158,8 +222,8 @@ fn duplicate_get_attachments_read_once_and_non_send_attachments_work() {
         .create(init, "test", |_, a| assert!(std::rc::Rc::ptr_eq(a, &rc)))
         .unwrap();
     let mut op = g.new_get_op();
-    op.put(&g.pin("IN").unwrap(), &rc).unwrap();
-    op.put(&g.pin("IN").unwrap(), &rc).unwrap();
+    op.put(&g, &g.pin("IN").unwrap(), &rc).unwrap();
+    op.put(&g, &g.pin("IN").unwrap(), &rc).unwrap();
     let mut count = 0;
     g.get_batch(op, |r, a| {
         assert_eq!(r.unwrap(), PinValue::Inactive);
@@ -167,7 +231,7 @@ fn duplicate_get_attachments_read_once_and_non_send_attachments_work() {
         count += 1
     })
     .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     let operations = p.take_operations();
     assert!(
         operations
@@ -181,6 +245,7 @@ fn duplicate_get_attachments_read_once_and_non_send_attachments_work() {
         GPIOErrorKind::NotWritable
     );
 }
+
 #[test]
 fn defaults_omitted_initial_inspection_and_drop_records() {
     let (d, p) = fixture();
@@ -211,12 +276,15 @@ fn defaults_omitted_initial_inspection_and_drop_records() {
         .unwrap();
     assert!(set < dropped);
 }
+
 struct WakeCount(AtomicUsize);
+
 impl Wake for WakeCount {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
+
 #[test]
 fn event_wait_cancellation_bounded_owned_batches_polarity_and_failure() {
     let (d, p) = fixture();
@@ -257,6 +325,7 @@ fn event_wait_cancellation_bounded_owned_batches_polarity_and_failure() {
     assert!(g.poll_events(&mut cx, 1).is_pending());
     assert!(g.get(&events[0].pin).is_ok());
 }
+
 #[test]
 fn resolve_all_inspection_names_before_io_failure() {
     let (d, p) = fixture();
@@ -290,9 +359,9 @@ fn empty_batches_wrong_modes_and_failed_get_callbacks() {
     p.fail_next(FailurePoint::GetChip("chip0".into()), injected())
         .unwrap();
     let mut op = g.new_get_op();
-    op.put(&g.pin("B").unwrap(), 2).unwrap();
-    op.put(&g.pin("IN").unwrap(), 0).unwrap();
-    op.put(&g.pin("IN").unwrap(), 1).unwrap();
+    op.put(&g, &g.pin("B").unwrap(), 2).unwrap();
+    op.put(&g, &g.pin("IN").unwrap(), 0).unwrap();
+    op.put(&g, &g.pin("IN").unwrap(), 1).unwrap();
     let mut seen = Vec::new();
     assert!(
         g.get_batch(op, |r, a| {
@@ -301,8 +370,9 @@ fn empty_batches_wrong_modes_and_failed_get_callbacks() {
         })
         .is_err()
     );
-    assert_eq!(seen, vec![0, 1]);
+    assert_eq!(seen, vec![1]);
 }
+
 #[test]
 fn observer_and_batch_callbacks_can_inspect_state_without_holding_state_lock() {
     let (d, p) = fixture();
@@ -315,8 +385,10 @@ fn observer_and_batch_callbacks_can_inspect_state_without_holding_state_lock() {
         collected.lock().unwrap().push(op.sequence);
     }))); // clear below to release the retained probe
     let mut set = g.new_set_op();
-    set.put(&g.pin("A").unwrap(), PinValue::Active, ()).unwrap();
-    set.put(&g.pin("A").unwrap(), PinValue::Active, ()).unwrap();
+    set.put(&g, &g.pin("A").unwrap(), PinValue::Active, ())
+        .unwrap();
+    set.put(&g, &g.pin("A").unwrap(), PinValue::Active, ())
+        .unwrap();
     let mut count = 0;
     g.set_batch(set, |r, ()| {
         r.unwrap();
@@ -327,13 +399,14 @@ fn observer_and_batch_callbacks_can_inspect_state_without_holding_state_lock() {
         count += 1;
     })
     .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     drop(g);
     p.set_observer(None);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert!(seen.windows(2).all(|w| w[0] < w[1]));
 }
+
 #[test]
 fn panic_in_init_callback_releases_requests_and_cloned_device_shares_catalog() {
     let (d, p) = fixture();
@@ -347,6 +420,7 @@ fn panic_in_init_callback_releases_requests_and_cloned_device_shares_catalog() {
     assert!(!p.snapshot().lines["A"].info.used);
     let _g = outputs(&d);
 }
+
 #[test]
 fn real_device_reports_errno_and_resolves_names_before_opening() {
     let map = std::collections::BTreeMap::from([(
@@ -357,7 +431,7 @@ fn real_device_reports_errno_and_resolves_names_before_opening() {
             line: 0,
         },
     )]);
-    let d = super::real::RealDevice::new(&map).unwrap();
+    let d = super::sys::SysGPIODevice::new(&map).unwrap();
     assert_eq!(
         d.inspect(&["A", "missing"]).unwrap_err().kind,
         GPIOErrorKind::UnmappedPin
@@ -368,9 +442,10 @@ fn real_device_reports_errno_and_resolves_names_before_opening() {
         error.source.as_ref().unwrap().raw_os_error(),
         Some(nix::libc::ENOENT)
     );
+
     fn assert_send<T: Send>() {}
-    assert_send::<super::real::RealGroup>();
-    assert_send::<super::real::RealSetOperation<()>>();
+    assert_send::<super::sys::SysGPIOGroup>();
+    assert_send::<super::sys::SysGPIOSetOperation<()>>();
 }
 
 #[test]
@@ -383,7 +458,7 @@ fn missing_mock_chip_and_offset_are_distinct_and_fixtures_stay_isolated() {
             line: 0,
         },
     )]);
-    let (d, _) = MockDevice::new(
+    let (d, _) = MockGPIODevice::new(
         &map,
         MockFixture {
             chips: std::collections::BTreeMap::new(),
@@ -394,7 +469,7 @@ fn missing_mock_chip_and_offset_are_distinct_and_fixtures_stay_isolated() {
         d.validate_mappings().unwrap_err().kind,
         GPIOErrorKind::UnavailableDevice
     );
-    let (d, _) = MockDevice::new(
+    let (d, _) = MockGPIODevice::new(
         &map,
         MockFixture {
             chips: std::collections::BTreeMap::from([("empty".into(), Vec::new())]),
@@ -410,9 +485,107 @@ fn missing_mock_chip_and_offset_are_distinct_and_fixtures_stay_isolated() {
     let (other, _) = fixture();
     let _independent = outputs(&other);
 }
+
 // This is a compile-time check of the borrowed event future as well as its owner.
 #[allow(dead_code)]
-fn real_poll_future_is_send(mut group: super::real::RealGroup) {
+fn real_poll_future_is_send(mut group: super::sys::SysGPIOGroup) {
     fn assert_send<T: Send>(_: T) {}
     assert_send(std::future::poll_fn(|cx| group.poll_events(cx, 16)));
+}
+
+#[test]
+fn replacement_drops_old_attachments_and_invalid_appends_preserve_both_plans() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Attachment {
+        id: usize,
+        dropped: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Drop for Attachment {
+        fn drop(&mut self) {
+            self.dropped.borrow_mut().push(self.id);
+        }
+    }
+
+    let (device, probe) = fixture();
+    let mut init = device.new_init_op();
+    init.input("IN", InputOptions::default(), ()).unwrap();
+    init.output("A", OutputOptions::default(), ()).unwrap();
+    let mut group = device.create(init, "replace", |_, ()| {}).unwrap();
+    let (other_device, _) = fixture();
+    let other = outputs(&other_device);
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let attachment = |id| Attachment {
+        id,
+        dropped: dropped.clone(),
+    };
+    let input = group.pin("IN").unwrap();
+    let output = group.pin("A").unwrap();
+    let mut get = group.new_get_op();
+    let mut set = group.new_set_op();
+    get.put(&group, &input, attachment(0)).unwrap();
+    get.put(&group, &input, attachment(1)).unwrap();
+    set.put(&group, &output, PinValue::Inactive, attachment(2))
+        .unwrap();
+    set.put(&group, &output, PinValue::Active, attachment(3))
+        .unwrap();
+    set.put(&group, &output, PinValue::Active, attachment(4))
+        .unwrap();
+    assert_eq!(*dropped.borrow(), [0, 2, 3]);
+    assert_eq!(
+        get.put(&other, &input, attachment(5)).unwrap_err().kind,
+        GPIOErrorKind::WrongGroup
+    );
+    assert_eq!(
+        get.put(&group, &output, attachment(6)).unwrap_err().kind,
+        GPIOErrorKind::NotReadable
+    );
+    assert_eq!(
+        set.put(&other, &output, PinValue::Inactive, attachment(7))
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::WrongGroup
+    );
+    assert_eq!(
+        set.put(
+            &group,
+            &other.pin("A").unwrap(),
+            PinValue::Inactive,
+            attachment(8)
+        )
+        .unwrap_err()
+        .kind,
+        GPIOErrorKind::WrongGroup
+    );
+    assert_eq!(
+        set.put(&group, &input, PinValue::Inactive, attachment(9))
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::NotWritable
+    );
+    assert_eq!(*dropped.borrow(), [0, 2, 3, 5, 6, 7, 8, 9]);
+    // Owned plans do not prevent mutable event polling.
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(group.poll_events(&mut cx, 1).is_pending());
+    let mut seen = Vec::new();
+    group
+        .get_batch(get, |result, a| {
+            result.unwrap();
+            seen.push(a.id);
+        })
+        .unwrap();
+    group
+        .set_batch(set, |result, a| {
+            result.unwrap();
+            seen.push(a.id);
+        })
+        .unwrap();
+    assert_eq!(seen, [1, 4]);
+    assert_eq!(
+        probe.snapshot().lines["A"].logical_value,
+        Some(PinValue::Active)
+    );
+    assert_eq!(*dropped.borrow(), [0, 2, 3, 5, 6, 7, 8, 9, 1, 4]);
 }

@@ -650,6 +650,7 @@ socket = "/tmp/gpiojsonsvc.sock"
             other => panic!("unexpected error: {other}"),
         }
     }
+
     #[test]
     fn rejects_reserved_pin_names() {
         for name in ["A|B", "lag"] {

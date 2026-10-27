@@ -418,6 +418,7 @@ mod tests {
             )
         );
     }
+
     #[test]
     fn parses_shared_init_parameters_and_round_trips() {
         let line = r#"{"id":"1","action":"init","target":{"A|B":{"mode":"output","initial":1,"final":0},"C|D":{"mode":"trigger","edge":"both"},"E":{"mode":"input"}}}"#;
@@ -517,6 +518,7 @@ mod tests {
         );
         assert!(parse_request_line(r#"{"id":"1","action":"init","target":{}}"#).is_err());
     }
+
     #[test]
     fn rejects_duplicate_json_init_keys() {
         let error = parse_request_line(
@@ -525,6 +527,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("duplicate key"));
     }
+
     #[test]
     fn expression_requests_round_trip_without_changing_shape() {
         for line in [
@@ -540,6 +543,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     fn rejects_shared_names_in_get_and_all_set_forms() {
         for line in [

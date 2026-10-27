@@ -44,12 +44,10 @@
             "request": "launch",
             "program": "${workspaceFolder}/target/debug/gpiojsonsvc",
             "args": [
-                "--mock",
-                "${workspaceFolder}/tmp/config.toml",
+                "${workspaceFolder}/assets/mock/config.toml",
             ],
             "cwd": "${workspaceFolder}/tmp",
             "preLaunchTask": "prepare mock debug log",
-            "envFile": "${workspaceFolder}/tmp/mock-debug.env",
             "env": {
                 "RUST_LOG": "debug"
             },

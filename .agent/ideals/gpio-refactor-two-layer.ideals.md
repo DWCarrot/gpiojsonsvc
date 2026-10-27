@@ -1,3 +1,5 @@
+Date: 2026-10-13
+
 ## interface
 
 *notice this only indicate ideals, not the final delineation*
@@ -58,6 +60,65 @@ trait GPIOGroup {
     fn set(&self, pin: GPIOPin, value: GPIOPin) -> Result;
 
     fn set_batch<A>(&self, op: SetOperation<A>, callback: FnMut(result: Result, attach: A)) -> Result;
+}
+
+```
+
+----
+
+Date: 2026-10-24
+
+## module
+
+```
+gpio
+  + mod.rs          interface   ("src/gpio/interface.rs" before 2026-10-24)
+  + types.rs
+  + sys
+    + wrapper.rs    libgpiod wrapper ("src/gpio/sys/mod.rs" before 2026-10-24)
+    ...
+    + mod.rs        implement of interface for sys - libgpiod
+  + mock
+    ...
+    + mod.rs        implement of interface for mock
+  ...
+  + tests.rs
+```
+
+### module sys
+
+```
+GPIOPin {
+    slot: u32 -> usize  // index in GPIOGroup.chips
+    offset: u32
+    inner: Weak<PinInner>
+}
+
+GPIOGroup {
+    chips: ChipInner []
+
+    ChipInner {
+        chip: libgpiod.Chip
+        request: libgpiod.LineRequest
+        evt_buffer: libgpiod.EdgeEventBuffer
+        pins: Map<u32, Arc<PinInner>>   // offset -> PinInner
+        ...
+    }
+}
+
+```
+
+To be discuss: whether need to distinct a GPIOPin belongs to a GPIOGroup
+
+### module mock
+
+```
+GPIOPin {
+    name: Weak<str>
+}
+
+GPIOGroup {
+    inner: Map<Arc<str>, ...>
 }
 
 ```

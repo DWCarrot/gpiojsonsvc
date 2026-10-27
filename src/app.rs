@@ -2,7 +2,7 @@ use crate::config::ServiceConfig;
 use crate::error::AppError;
 use crate::gpio::GPIODevice;
 use crate::gpio::GPIOGroup;
-use crate::gpio::real::RealDevice;
+use crate::gpio::sys::SysGPIODevice;
 use crate::session::SessionConfig;
 use crate::session::SessionHandle;
 use crate::session::SessionReactor;
@@ -41,6 +41,7 @@ Options:
 pub struct Cli {
     pub config: Option<PathBuf>,
 }
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub service: ServiceConfig,
@@ -99,7 +100,7 @@ where
 
 pub async fn run(config: AppConfig) -> Result<(), AppError> {
     let _ = tracing_subscriber::fmt::try_init();
-    let device = RealDevice::new(config.service.gpiod_pins())?;
+    let device = SysGPIODevice::new(config.service.gpiod_pins())?;
     device.validate_mappings()?;
     let runtime = ServiceRuntime::new(
         Arc::new(device),
@@ -313,12 +314,13 @@ mod tests {
     use super::*;
     use crate::config::GPIODPinSpec;
     use crate::gpio::PinValue;
-    use crate::gpio::mock::MockDevice;
     use crate::gpio::mock::MockFixture;
+    use crate::gpio::mock::MockGPIODevice;
     use std::collections::BTreeMap;
     use tokio::io::AsyncBufReadExt;
     use tokio::io::AsyncWriteExt;
     use tokio::io::BufReader;
+
     #[test]
     fn cli_parses_flags_config_and_double_dash() {
         assert_eq!(parse_args(["svc", "-h"]).unwrap(), ParseArgs::Help);
@@ -335,6 +337,7 @@ mod tests {
         assert!(parse_args(["svc", "a", "b"]).is_err());
         assert!(parse_args(["svc", "--mock"]).is_err());
     }
+
     #[tokio::test]
     async fn serve_closes_clients_releases_gpio_and_removes_socket() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -347,7 +350,7 @@ mod tests {
                 line: 0,
             },
         )]);
-        let (device, probe) = MockDevice::new(
+        let (device, probe) = MockGPIODevice::new(
             &pins,
             MockFixture {
                 chips: BTreeMap::from([("chip".into(), vec![PinValue::Inactive])]),

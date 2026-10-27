@@ -55,6 +55,7 @@ pub struct InitializedSession<D: GPIODevice> {
     pub pin_names: HashMap<D::Pin, String>,
     pub final_set: Option<<D::Group as GPIOGroup>::Set<()>>,
 }
+
 impl<D: GPIODevice> InitializedSession<D> {
     pub fn initialize<'a>(
         init_request_id: String,
@@ -152,7 +153,7 @@ impl<D: GPIODevice> InitializedSession<D> {
         })?;
         let mut final_set = group.new_set_op();
         for (pin, value) in finals {
-            final_set.put(&pin, value, ())?;
+            final_set.put(&group, &pin, value, ())?;
         }
         Ok(Self {
             init_request_id,
@@ -161,6 +162,7 @@ impl<D: GPIODevice> InitializedSession<D> {
             final_set: Some(final_set),
         })
     }
+
     pub fn close(mut self) -> Result<(), SessionError<'static>> {
         if let Some(op) = self.final_set.take() {
             self.group.set_batch(op, |_, ()| {})?;

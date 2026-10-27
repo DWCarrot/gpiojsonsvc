@@ -1,15 +1,96 @@
+#[path = "support/allocations.rs"]
+mod allocations;
 mod support;
-use gpiojsonsvc::gpio::real::RealDevice;
+use gpiojsonsvc::gpio::sys::SysGPIODevice;
 use gpiojsonsvc::gpio::*;
 use libtest_mimic::Arguments;
 use libtest_mimic::Trial;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
+
 fn main() {
     let trials: Vec<Trial> = vec![
+        support::simulator(
+            "prepared_value_batches_execute_without_allocating",
+            false,
+            |f| {
+                let device = SysGPIODevice::new(&f.mappings()).unwrap();
+                let mut init = device.new_init_op();
+                for name in ["IN2", "IN"] {
+                    init.input(name, InputOptions::default(), ()).unwrap();
+                }
+                for name in ["A", "last", "B"] {
+                    init.output(
+                        name,
+                        OutputOptions {
+                            initial: Some(PinValue::Inactive),
+                            ..Default::default()
+                        },
+                        (),
+                    )
+                    .unwrap();
+                }
+                let group = device.create(init, "prepared", |_, ()| {}).unwrap();
+                let mut set = group.new_set_op();
+                set.put(&group, &group.pin("B").unwrap(), PinValue::Inactive, ())
+                    .unwrap();
+                for name in ["B", "last", "B"] {
+                    set.put(&group, &group.pin(name).unwrap(), PinValue::Active, ())
+                        .unwrap();
+                }
+                set.put(&group, &group.pin("A").unwrap(), PinValue::Inactive, ())
+                    .unwrap();
+                let mut callbacks = 0;
+                let (result, count) = allocations::during(|| {
+                    group.set_batch(set, |r, ()| {
+                        r.unwrap();
+                        callbacks += 1;
+                    })
+                });
+                result.unwrap();
+                assert_eq!(count, 0, "prepared set allocated during execution");
+                assert_eq!(callbacks, 3);
+                assert_eq!(f.value(0, 1), "0");
+                assert_eq!(f.value(0, 7), "1");
+                assert_eq!(f.value(1, 1), "1");
+
+                let expected = [f.value(1, 0), f.value(0, 0), f.value(1, 0)].map(|v| {
+                    if v == "1" {
+                        PinValue::Active
+                    } else {
+                        PinValue::Inactive
+                    }
+                });
+                let mut get = group.new_get_op();
+                for (index, name) in ["IN2", "IN", "IN2"].into_iter().enumerate() {
+                    get.put(&group, &group.pin(name).unwrap(), index).unwrap();
+                }
+                let mut values = [PinValue::Inactive; 3];
+                let mut callbacks = [0; 3];
+                let (result, count) = allocations::during(|| {
+                    group.get_batch(get, |r, index| {
+                        values[index] = r.unwrap();
+                        callbacks[index] += 1;
+                    })
+                });
+                result.unwrap();
+                assert_eq!(count, 0, "prepared get allocated during execution");
+                assert_eq!(values, [PinValue::Inactive, expected[1], expected[2]]);
+                assert_eq!(callbacks, [0, 1, 1]);
+
+                let output = group.pin("A").unwrap();
+                let input = group.pin("IN").unwrap();
+                let (result, count) = allocations::during(|| {
+                    group.set(&output, PinValue::Active)?;
+                    group.get(&input)
+                });
+                assert_eq!(result.unwrap(), expected[1]);
+                assert_eq!(count, 0, "single-pin get/set allocated during execution");
+            },
+        ),
         support::simulator("cross_chip_initial_set_metadata_and_release", false, |f| {
-            let d = RealDevice::new(&f.mappings()).unwrap();
+            let d = SysGPIODevice::new(&f.mappings()).unwrap();
             let mut init = d.new_init_op();
             for name in ["A", "B"] {
                 init.output(
@@ -35,8 +116,10 @@ fn main() {
                     .all(|i| i.used && i.consumer.as_deref() == Some("sim_test"))
             );
             let mut op = g.new_set_op();
-            op.put(&g.pin("B").unwrap(), PinValue::Active, 2).unwrap();
-            op.put(&g.pin("A").unwrap(), PinValue::Inactive, 1).unwrap();
+            op.put(&g, &g.pin("B").unwrap(), PinValue::Active, 2)
+                .unwrap();
+            op.put(&g, &g.pin("A").unwrap(), PinValue::Inactive, 1)
+                .unwrap();
             g.set_batch(op, |r, _| r.unwrap()).unwrap();
             assert_eq!(f.value(0, 1), "0");
             assert_eq!(f.value(1, 1), "1");
@@ -46,13 +129,44 @@ fn main() {
                 matches!(d.create(conflict,"busy",|_,()|{}),Err(e) if e.kind==GPIOErrorKind::Busy)
             );
             let mut retained = g.new_set_op();
-            retained.put(&pins[0].0, PinValue::Inactive, ()).unwrap();
+            retained
+                .put(&g, &pins[0].0, PinValue::Inactive, ())
+                .unwrap();
+            assert_eq!(g.pin("alias").unwrap_err().kind, GPIOErrorKind::UnknownPin);
+            assert_eq!(g.pin("A").unwrap(), pins[0].0);
+            let lookup = std::collections::HashMap::from([(pins[0].0.clone(), "old")]);
             drop(g);
             assert!(!d.inspect(&["A"]).unwrap()[0].used);
-            let _ = (pins, retained);
+            assert_eq!(lookup.get(&pins[0].0), Some(&"old"));
+            let mut init = d.new_init_op();
+            init.output("A", OutputOptions::default(), ()).unwrap();
+            let replacement = d.create(init, "replacement", |_, ()| {}).unwrap();
+            assert!(!lookup.contains_key(&replacement.pin("A").unwrap()));
+            assert_eq!(
+                replacement
+                    .set(&pins[0].0, PinValue::Active)
+                    .unwrap_err()
+                    .kind,
+                GPIOErrorKind::WrongGroup
+            );
+            assert_eq!(
+                replacement
+                    .new_set_op()
+                    .put(&replacement, &pins[0].0, PinValue::Active, ())
+                    .unwrap_err()
+                    .kind,
+                GPIOErrorKind::WrongGroup
+            );
+            assert_eq!(
+                replacement
+                    .set_batch(retained, |_, ()| panic!("foreign callback"))
+                    .unwrap_err()
+                    .kind,
+                GPIOErrorKind::WrongGroup
+            );
         }),
         support::simulator("partial_acquisition_failure_and_bounds", false, |f| {
-            let d = RealDevice::new(&f.mappings()).unwrap();
+            let d = SysGPIODevice::new(&f.mappings()).unwrap();
             let mut hold = d.new_init_op();
             hold.output("B", OutputOptions::default(), ()).unwrap();
             let hold = d.create(hold, "hold", |_, ()| {}).unwrap();
@@ -68,14 +182,14 @@ fn main() {
             drop(hold);
             let mut mappings = f.mappings();
             mappings.get_mut("A").unwrap().line = 99;
-            let d = RealDevice::new(&mappings).unwrap();
+            let d = SysGPIODevice::new(&mappings).unwrap();
             assert_eq!(
                 d.validate_mappings().unwrap_err().kind,
                 GPIOErrorKind::MissingLine
             );
         }),
         support::simulator("active_low_and_omitted_initial_then_set", false, |f| {
-            let d = RealDevice::new(&f.mappings()).unwrap();
+            let d = SysGPIODevice::new(&f.mappings()).unwrap();
             let mut op = d.new_init_op();
             op.output(
                 "A",
@@ -93,7 +207,7 @@ fn main() {
             assert_eq!(f.value(0, 1), "1");
         }),
         support::simulator("input_bias_active_low_and_duplicate_reads", true, |f| {
-            let d = RealDevice::new(&f.mappings()).unwrap();
+            let d = SysGPIODevice::new(&f.mappings()).unwrap();
             let mut op = d.new_init_op();
             op.input(
                 "IN",
@@ -120,11 +234,11 @@ fn main() {
             f.input(0, 0, false);
             let mut read = g.new_get_op();
             for slot in 0..2 {
-                read.put(&g.pin("IN").unwrap(), slot).unwrap();
+                read.put(&g, &g.pin("IN").unwrap(), slot).unwrap();
             }
             let mut values = vec![PinValue::Inactive; 2];
             g.get_batch(read, |r, s| values[s] = r.unwrap()).unwrap();
-            assert_eq!(values, vec![PinValue::Active; 2]);
+            assert_eq!(values, vec![PinValue::Inactive, PinValue::Active]);
         }),
         support::simulator(
             "edges_bounded_cancelled_waits_stale_readiness_and_release",
@@ -133,7 +247,7 @@ fn main() {
                 support::runtime().block_on(async {
                     f.input(0, 0, false);
                     f.input(1, 0, false);
-                    let d = RealDevice::new(&f.mappings()).unwrap();
+                    let d = SysGPIODevice::new(&f.mappings()).unwrap();
                     let mut op = d.new_init_op();
                     for name in ["IN", "IN2"] {
                         op.input(
@@ -190,7 +304,7 @@ fn main() {
         support::simulator("edge_filtering_and_no_edge_group_pending", true, |f| {
             support::runtime().block_on(async {
                 f.input(0, 0, false);
-                let d = RealDevice::new(&f.mappings()).unwrap();
+                let d = SysGPIODevice::new(&f.mappings()).unwrap();
                 let mut op = d.new_init_op();
                 op.input(
                     "IN",
