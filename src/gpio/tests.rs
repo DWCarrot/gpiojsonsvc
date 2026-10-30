@@ -126,15 +126,19 @@ fn weak_mock_pins_and_plans_survive_release_without_reusing_identity() {
 }
 
 #[test]
-fn failed_append_preserves_plan_and_repeated_write_replaces_value() {
+fn failed_append_and_duplicate_write_preserve_plan() {
     let (d, p) = fixture();
     let g = outputs(&d);
     p.take_operations();
     let mut op = g.new_set_op();
     op.put(&g, &g.pin("A").unwrap(), PinValue::Active, 0)
         .unwrap();
-    op.put(&g, &g.pin("A").unwrap(), PinValue::Inactive, 1)
-        .unwrap();
+    assert_eq!(
+        op.put(&g, &g.pin("A").unwrap(), PinValue::Inactive, 1)
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::DuplicatePin
+    );
     let (other_device, _) = fixture();
     let other = outputs(&other_device);
     assert_eq!(
@@ -150,10 +154,10 @@ fn failed_append_preserves_plan_and_repeated_write_replaces_value() {
         called.push(a)
     })
     .unwrap();
-    assert_eq!(called, vec![1]);
+    assert_eq!(called, vec![0]);
     assert_eq!(
         p.snapshot().lines["A"].logical_value,
-        Some(PinValue::Inactive)
+        Some(PinValue::Active)
     );
 }
 
@@ -192,11 +196,11 @@ fn later_chip_create_failure_releases_earlier_chip_without_callbacks() {
 }
 
 #[test]
-fn batch_failure_reports_latest_attachments_and_retains_earlier_writes() {
+fn batch_failure_reports_attachments_and_retains_earlier_writes() {
     let (d, p) = fixture();
     let g = outputs(&d);
     let mut op = g.new_set_op();
-    for (name, a) in [("B", 2), ("A", 0), ("B", 3), ("A", 1)] {
+    for (name, a) in [("B", 3), ("A", 1)] {
         op.put(&g, &g.pin(name).unwrap(), PinValue::Active, a)
             .unwrap();
     }
@@ -213,7 +217,7 @@ fn batch_failure_reports_latest_attachments_and_retains_earlier_writes() {
 }
 
 #[test]
-fn repeated_get_replaces_attachment_and_non_send_attachments_work() {
+fn duplicate_get_is_rejected_and_non_send_attachments_work() {
     let (d, p) = fixture();
     let mut init = d.new_init_op();
     let rc = std::rc::Rc::new(5);
@@ -223,7 +227,10 @@ fn repeated_get_replaces_attachment_and_non_send_attachments_work() {
         .unwrap();
     let mut op = g.new_get_op();
     op.put(&g, &g.pin("IN").unwrap(), &rc).unwrap();
-    op.put(&g, &g.pin("IN").unwrap(), &rc).unwrap();
+    assert_eq!(
+        op.put(&g, &g.pin("IN").unwrap(), &rc).unwrap_err().kind,
+        GPIOErrorKind::DuplicatePin
+    );
     let mut count = 0;
     g.get_batch(op, |r, a| {
         assert_eq!(r.unwrap(), PinValue::Inactive);
@@ -361,7 +368,10 @@ fn empty_batches_wrong_modes_and_failed_get_callbacks() {
     let mut op = g.new_get_op();
     op.put(&g, &g.pin("B").unwrap(), 2).unwrap();
     op.put(&g, &g.pin("IN").unwrap(), 0).unwrap();
-    op.put(&g, &g.pin("IN").unwrap(), 1).unwrap();
+    assert_eq!(
+        op.put(&g, &g.pin("IN").unwrap(), 1).unwrap_err().kind,
+        GPIOErrorKind::DuplicatePin
+    );
     let mut seen = Vec::new();
     assert!(
         g.get_batch(op, |r, a| {
@@ -370,7 +380,7 @@ fn empty_batches_wrong_modes_and_failed_get_callbacks() {
         })
         .is_err()
     );
-    assert_eq!(seen, vec![1]);
+    assert_eq!(seen, vec![0]);
 }
 
 #[test]
@@ -385,8 +395,6 @@ fn observer_and_batch_callbacks_can_inspect_state_without_holding_state_lock() {
         collected.lock().unwrap().push(op.sequence);
     }))); // clear below to release the retained probe
     let mut set = g.new_set_op();
-    set.put(&g, &g.pin("A").unwrap(), PinValue::Active, ())
-        .unwrap();
     set.put(&g, &g.pin("A").unwrap(), PinValue::Active, ())
         .unwrap();
     let mut count = 0;
@@ -494,7 +502,7 @@ fn real_poll_future_is_send(mut group: super::sys::SysGPIOGroup) {
 }
 
 #[test]
-fn replacement_drops_old_attachments_and_invalid_appends_preserve_both_plans() {
+fn rejection_drops_new_attachments_and_preserves_both_plans() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -526,14 +534,25 @@ fn replacement_drops_old_attachments_and_invalid_appends_preserve_both_plans() {
     let mut get = group.new_get_op();
     let mut set = group.new_set_op();
     get.put(&group, &input, attachment(0)).unwrap();
-    get.put(&group, &input, attachment(1)).unwrap();
+    assert_eq!(
+        get.put(&group, &input, attachment(1)).unwrap_err().kind,
+        GPIOErrorKind::DuplicatePin
+    );
     set.put(&group, &output, PinValue::Inactive, attachment(2))
         .unwrap();
-    set.put(&group, &output, PinValue::Active, attachment(3))
-        .unwrap();
-    set.put(&group, &output, PinValue::Active, attachment(4))
-        .unwrap();
-    assert_eq!(*dropped.borrow(), [0, 2, 3]);
+    assert_eq!(
+        set.put(&group, &output, PinValue::Active, attachment(3))
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::DuplicatePin
+    );
+    assert_eq!(
+        set.put(&group, &output, PinValue::Active, attachment(4))
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::DuplicatePin
+    );
+    assert_eq!(*dropped.borrow(), [1, 3, 4]);
     assert_eq!(
         get.put(&other, &input, attachment(5)).unwrap_err().kind,
         GPIOErrorKind::WrongGroup
@@ -565,7 +584,7 @@ fn replacement_drops_old_attachments_and_invalid_appends_preserve_both_plans() {
             .kind,
         GPIOErrorKind::NotWritable
     );
-    assert_eq!(*dropped.borrow(), [0, 2, 3, 5, 6, 7, 8, 9]);
+    assert_eq!(*dropped.borrow(), [1, 3, 4, 5, 6, 7, 8, 9]);
     // Owned plans do not prevent mutable event polling.
     let mut cx = Context::from_waker(Waker::noop());
     assert!(group.poll_events(&mut cx, 1).is_pending());
@@ -582,10 +601,45 @@ fn replacement_drops_old_attachments_and_invalid_appends_preserve_both_plans() {
             seen.push(a.id);
         })
         .unwrap();
-    assert_eq!(seen, [1, 4]);
+    assert_eq!(seen, [0, 2]);
     assert_eq!(
         probe.snapshot().lines["A"].logical_value,
-        Some(PinValue::Active)
+        Some(PinValue::Inactive)
     );
-    assert_eq!(*dropped.borrow(), [0, 2, 3, 5, 6, 7, 8, 9, 1, 4]);
+    assert_eq!(*dropped.borrow(), [1, 3, 4, 5, 6, 7, 8, 9, 0, 2]);
+}
+
+#[test]
+fn capabilities_describe_initialized_modes_and_expire_after_release() {
+    let (device, probe) = fixture();
+    let mut init = device.new_init_op();
+    init.input("IN", InputOptions::default(), ()).unwrap();
+    init.input(
+        "B",
+        InputOptions {
+            edge: Some(EdgeDetection::Both),
+            ..Default::default()
+        },
+        (),
+    )
+    .unwrap();
+    init.output("A", OutputOptions::default(), ()).unwrap();
+    let group = device.create(init, "capabilities", |_, ()| {}).unwrap();
+    let input = group.pin("IN").unwrap();
+    let trigger = group.pin("B").unwrap();
+    let output = group.pin("A").unwrap();
+    for pin in [&input, &trigger] {
+        assert!(pin.readable());
+        assert!(!pin.writable());
+    }
+    assert!(!output.readable());
+    assert!(output.writable());
+    drop(group);
+    assert!(!probe.snapshot().lines["A"].info.used);
+    for pin in [&input, &trigger] {
+        assert!(!pin.readable());
+        assert!(!pin.writable());
+    }
+    assert!(!output.readable());
+    assert!(!output.writable());
 }

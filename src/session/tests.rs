@@ -188,9 +188,9 @@ async fn init_get_immediate_set_and_query_round_trip() {
     );
     assert_eq!(h.init().await["status"], "ok");
     let r = h
-        .rpc(json!({"id":"get","action":"get","target":["IN2","IN","IN2"]}))
+        .rpc(json!({"id":"get","action":"get","target":["IN2","IN"]}))
         .await;
-    assert_eq!(r["value"], json!([1, 0, 1]));
+    assert_eq!(r["value"], json!([1, 0]));
     assert_eq!(
         h.rpc(json!({"id":"set","action":"set","target":{"B":1,"A":0}}))
             .await["status"],
@@ -532,4 +532,58 @@ async fn stale_sequence_wakes_are_ignored_without_replies() {
     );
     assert_eq!(h.recv().await["id"], "sequence");
     h.close(ReactorCommand::Shutdown).await;
+}
+
+#[tokio::test]
+async fn duplicate_get_fails_before_io_and_single_get_preserves_shape() {
+    let mut h = Harness::new();
+    h.init().await;
+    h.probe.take_operations();
+    let response = h
+        .rpc(json!({"id":"duplicate","action":"get","target":["IN2","IN","IN2"]}))
+        .await;
+    assert_eq!(response["status"], "error");
+    assert!(h.probe.take_operations().is_empty());
+    for (target, expected) in [(json!("IN2"), json!(1)), (json!(["IN2"]), json!([1]))] {
+        let response = h
+            .rpc(json!({"id":"single","action":"get","target":target}))
+            .await;
+        assert_eq!(response["value"], expected);
+    }
+    h.close(ReactorCommand::TransportClosed).await;
+}
+
+#[tokio::test]
+async fn unreadable_later_chip_returns_error_without_partial_values() {
+    let mut h = Harness::new();
+    h.init().await;
+    h.probe
+        .fail_next(
+            FailurePoint::GetChip("c1".into()),
+            GPIOError::new(GPIOErrorKind::Io, "read failure"),
+        )
+        .unwrap();
+    let response = h
+        .rpc(json!({"id":"failed","action":"get","target":["IN","IN2"]}))
+        .await;
+    assert_eq!(response["status"], "error");
+    assert!(response.get("value").is_none());
+    h.close(ReactorCommand::TransportClosed).await;
+}
+
+#[tokio::test]
+async fn later_single_pin_wrong_mode_prevents_all_sequence_writes() {
+    let mut h = Harness::new();
+    h.init().await;
+    h.probe.take_operations();
+    let response = h
+        .rpc(json!({"id":"invalid","action":"set","target":[{"A":1},{"lag":1,"IN":1}]}))
+        .await;
+    assert_eq!(response["status"], "error");
+    assert!(h.probe.take_operations().is_empty());
+    assert_eq!(
+        h.probe.snapshot().lines["A"].logical_value,
+        Some(PinValue::Inactive)
+    );
+    h.close(ReactorCommand::TransportClosed).await;
 }

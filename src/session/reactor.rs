@@ -32,11 +32,9 @@ use crate::system_event::SystemEvent;
 use crate::transport::ConnectionError;
 
 use super::command::ReactorCommand;
-use super::execute::GetResultSize;
-use super::execute::apply_get_batch;
-use super::execute::apply_set_batch;
-use super::execute::compile_get_batch;
-use super::execute::compile_set_batch;
+use super::execute::apply_set;
+use super::execute::execute_get;
+use super::execute::prepare_set;
 use super::initialized::InitializedSession;
 use super::initialized::SessionConfig;
 use super::query::collect_gpio_info;
@@ -368,16 +366,10 @@ where
                 .await;
         };
 
-        let response =
-            match compile_get_batch(&session.group, target.as_slice().iter().map(String::as_str)) {
-                Ok(batch) => {
-                    match apply_get_batch(&session.group, batch, GetResultSize::from(target)) {
-                        Ok(payload) => ResponseMessage::get_result(request_id, payload),
-                        Err(error) => error.into_response(request_id),
-                    }
-                }
-                Err(error) => error.into_response(request_id),
-            };
+        let response = match execute_get(&session.group, target) {
+            Ok(payload) => ResponseMessage::get_result(request_id, payload),
+            Err(error) => error.into_response(request_id),
+        };
         self.reply(response).await
     }
 
@@ -415,8 +407,8 @@ where
         };
 
         let writes = target.iter().map(|(name, value)| (name.as_str(), *value));
-        let response = match compile_set_batch(&session.group, writes) {
-            Ok(batch) => match apply_set_batch(&session.group, batch) {
+        let response = match prepare_set(&session.group, writes) {
+            Ok(op) => match apply_set(&session.group, op) {
                 Ok(()) => ResponseMessage::ok(request_id),
                 Err(error) => error.into_response(request_id),
             },
@@ -451,9 +443,9 @@ where
             sequence_started_at,
         );
 
-        if let Err(error) = apply_set_batch(
+        if let Err(error) = apply_set(
             &session.group,
-            pending.take_batch().expect("nonempty sequence"),
+            pending.take_operation().expect("nonempty sequence"),
         ) {
             return self.reply(error.into_response(request_id)).await;
         }
@@ -482,7 +474,7 @@ where
         }
 
         let request_id = pending.request_id().to_owned();
-        let Some(batch) = pending.take_batch() else {
+        let Some(op) = pending.take_operation() else {
             self.clear_sequence();
             return self.reply(ResponseMessage::ok(request_id)).await;
         };
@@ -493,7 +485,7 @@ where
                 .await;
         };
 
-        if let Err(error) = apply_set_batch(&session.group, batch) {
+        if let Err(error) = apply_set(&session.group, op) {
             tracing::warn!(
                 session_id = self.session_id,
                 error = %error,

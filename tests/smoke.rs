@@ -145,7 +145,11 @@ fn main() {
     assert_eq!(c.rpc(json!({"id":"bad","action":"init","target":{"missing":{"mode":"input"}}})).await["status"],"error");
     assert_eq!(c.rpc(json!({"id":"init","action":"init","target":{"A|B":{"mode":"output","initial":0},"IN|IN2":{"mode":"input"}}})).await["status"],"ok");
     assert_eq!(f.value(0,1),"0");assert_eq!(f.value(1,1),"0");
-    let get=c.rpc(json!({"id":"get","action":"get","target":["IN2","IN","IN2"]})).await;assert_eq!(get["status"],"get_result");assert_eq!(get["value"][0],get["value"][2]);
+    let duplicate = c.rpc(json!({"id":"duplicate","action":"get","target":["IN2","IN","IN2"]})).await;
+    assert_eq!(duplicate["status"], "error");
+    let get = c.rpc(json!({"id":"get","action":"get","target":["IN2","IN"]})).await;
+    assert_eq!(get["status"], "get_result");
+    assert_eq!(get["value"].as_array().unwrap().len(), 2);
     assert_eq!(c.rpc(json!({"id":"set","action":"set","target":{"A":1,"B":0}})).await["status"],"ok");assert_eq!(f.value(0,1),"1");assert_eq!(f.value(1,1),"0");
     assert_eq!(c.rpc(json!({"id":"bad-step","action":"set","target":[{"A":0},{"lag":500,"missing":1}]})).await["status"],"error");assert_eq!(f.value(0,1),"1");
     c.send(json!({"id":"steps","action":"set","target":[{"A":0},{"lag":500,"A":1,"B":1},{"lag":500,"A":0}]})).await;

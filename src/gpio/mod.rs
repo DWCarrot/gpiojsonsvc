@@ -5,7 +5,7 @@
 //! prepared batch data only. Dropping a group releases requests even when those values survive.
 //!
 //! Init callbacks run after all acquisitions succeed. Batch callbacks run once
-//! per retained attachment; repeated puts replace the previous attachment. Chips execute in initialization
+//! per attachment; repeated puts are rejected without changing the plan. Chips execute in initialization
 //! order and stop on the first failure; earlier writes remain applied. Callbacks
 //! are synchronous, outside FFI borrows and mock-state locks, and may borrow local
 //! data. An invalid builder append leaves its previous valid contents intact.
@@ -45,6 +45,13 @@ mod tests;
 pub trait GPIOPin:
     Clone + std::fmt::Debug + Eq + std::hash::Hash + Send + Sync + Unpin + 'static
 {
+    /// Whether the initialized mode permits reads. False after the group is dropped.
+    /// This does not establish ownership or liveness.
+    fn readable(&self) -> bool;
+
+    /// Whether the initialized mode permits writes. False after the group is dropped.
+    /// This does not establish ownership or liveness.
+    fn writable(&self) -> bool;
 }
 
 pub trait InitOperation<A>: Sized {
@@ -57,7 +64,7 @@ pub trait GetOperation<A>: Sized {
     type Pin: GPIOPin;
     type Group: GPIOGroup<Pin = Self::Pin>;
 
-    /// Validate against the live group; replace a repeated pin's attachment.
+    /// Validate against the live group; reject repeated pins.
     /// No borrow of the group is retained. Rejected appends leave the plan intact.
     fn put(&mut self, group: &Self::Group, pin: &Self::Pin, attach: A) -> GPIOResult<()>;
 
@@ -68,8 +75,8 @@ pub trait SetOperation<A>: Sized {
     type Pin: GPIOPin;
     type Group: GPIOGroup<Pin = Self::Pin>;
 
-    /// Validate against the live group; replace a repeated pin's value and attachment.
-    /// Replaced attachments are dropped without callbacks. No group borrow is retained.
+    /// Validate against the live group; reject repeated pins without changing the plan.
+    /// Rejected attachments are dropped without callbacks. No group borrow is retained.
     fn put(
         &mut self,
         group: &Self::Group,

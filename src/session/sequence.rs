@@ -1,5 +1,6 @@
 //! Reactor-owned scheduling; GPIO owns prepared write operations.
-use super::execute::compile_set_batch;
+use super::execute::PreparedSet;
+use super::execute::prepare_set;
 use super::state::SessionError;
 use crate::gpio::GPIOGroup;
 use crate::gpio::SetOperation;
@@ -19,14 +20,14 @@ pub struct PendingSetSequence<S: SetOperation<()>> {
     token: u64,
     request_id: String,
     started: Instant,
-    steps: VecDeque<Step<S>>,
+    steps: VecDeque<Step<PreparedSet<S>>>,
 }
 
 impl<S: SetOperation<()>> PendingSetSequence<S> {
     pub fn compile_steps<'a, G: GPIOGroup<Set<()> = S>>(
         group: &G,
         steps: &'a [SetStepRequest],
-    ) -> Result<PendingCompiledSteps<S>, SessionError<'a>> {
+    ) -> Result<PendingCompiledSteps<PreparedSet<S>>, SessionError<'a>> {
         if steps.is_empty() {
             return Err(SessionError::InvalidParameters(
                 "set target steps must contain at least one step".into(),
@@ -35,7 +36,7 @@ impl<S: SetOperation<()>> PendingSetSequence<S> {
         let mut lag = Duration::ZERO;
         let mut compiled = VecDeque::new();
         for step in steps {
-            let op = compile_set_batch(group, step.target.iter().map(|(n, v)| (n.as_str(), *v)))?;
+            let op = prepare_set(group, step.target.iter().map(|(n, v)| (n.as_str(), *v)))?;
             lag += Duration::from_millis(step.lag as u64);
             compiled.push_back(Step { lag, op });
         }
@@ -45,7 +46,7 @@ impl<S: SetOperation<()>> PendingSetSequence<S> {
     pub fn start(
         token: u64,
         request_id: String,
-        steps: PendingCompiledSteps<S>,
+        steps: PendingCompiledSteps<PreparedSet<S>>,
         started: Instant,
     ) -> Self {
         Self {
@@ -68,7 +69,7 @@ impl<S: SetOperation<()>> PendingSetSequence<S> {
         &self.request_id
     }
 
-    pub fn take_batch(&mut self) -> Option<S> {
+    pub fn take_operation(&mut self) -> Option<PreparedSet<S>> {
         self.steps.pop_front().map(|s| s.op)
     }
 

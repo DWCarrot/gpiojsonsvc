@@ -33,12 +33,16 @@ fn main() {
                 }
                 let group = device.create(init, "prepared", |_, ()| {}).unwrap();
                 let mut set = group.new_set_op();
-                set.put(&group, &group.pin("B").unwrap(), PinValue::Inactive, ())
+                set.put(&group, &group.pin("B").unwrap(), PinValue::Active, ())
                     .unwrap();
-                for name in ["B", "last", "B"] {
-                    set.put(&group, &group.pin(name).unwrap(), PinValue::Active, ())
-                        .unwrap();
-                }
+                set.put(&group, &group.pin("last").unwrap(), PinValue::Active, ())
+                    .unwrap();
+                assert_eq!(
+                    set.put(&group, &group.pin("B").unwrap(), PinValue::Inactive, ())
+                        .unwrap_err()
+                        .kind,
+                    GPIOErrorKind::DuplicatePin
+                );
                 set.put(&group, &group.pin("A").unwrap(), PinValue::Inactive, ())
                     .unwrap();
                 let mut callbacks = 0;
@@ -55,7 +59,7 @@ fn main() {
                 assert_eq!(f.value(0, 7), "1");
                 assert_eq!(f.value(1, 1), "1");
 
-                let expected = [f.value(1, 0), f.value(0, 0), f.value(1, 0)].map(|v| {
+                let expected = [f.value(1, 0), f.value(0, 0)].map(|v| {
                     if v == "1" {
                         PinValue::Active
                     } else {
@@ -63,11 +67,11 @@ fn main() {
                     }
                 });
                 let mut get = group.new_get_op();
-                for (index, name) in ["IN2", "IN", "IN2"].into_iter().enumerate() {
+                for (index, name) in ["IN2", "IN"].into_iter().enumerate() {
                     get.put(&group, &group.pin(name).unwrap(), index).unwrap();
                 }
-                let mut values = [PinValue::Inactive; 3];
-                let mut callbacks = [0; 3];
+                let mut values = [PinValue::Inactive; 2];
+                let mut callbacks = [0; 2];
                 let (result, count) = allocations::during(|| {
                     group.get_batch(get, |r, index| {
                         values[index] = r.unwrap();
@@ -76,17 +80,22 @@ fn main() {
                 });
                 result.unwrap();
                 assert_eq!(count, 0, "prepared get allocated during execution");
-                assert_eq!(values, [PinValue::Inactive, expected[1], expected[2]]);
-                assert_eq!(callbacks, [0, 1, 1]);
+                assert_eq!(values, expected);
+                assert_eq!(callbacks, [1, 1]);
 
                 let output = group.pin("A").unwrap();
                 let input = group.pin("IN").unwrap();
+                assert!(output.writable() && !output.readable());
+                assert!(input.readable() && !input.writable());
                 let (result, count) = allocations::during(|| {
                     group.set(&output, PinValue::Active)?;
                     group.get(&input)
                 });
                 assert_eq!(result.unwrap(), expected[1]);
                 assert_eq!(count, 0, "single-pin get/set allocated during execution");
+                drop(group);
+                assert!(!output.writable() && !output.readable());
+                assert!(!input.readable() && !input.writable());
             },
         ),
         support::simulator("cross_chip_initial_set_metadata_and_release", false, |f| {
@@ -233,12 +242,14 @@ fn main() {
             assert_eq!(g.get(&g.pin("IN2").unwrap()).unwrap(), PinValue::Inactive);
             f.input(0, 0, false);
             let mut read = g.new_get_op();
-            for slot in 0..2 {
-                read.put(&g, &g.pin("IN").unwrap(), slot).unwrap();
-            }
+            read.put(&g, &g.pin("IN").unwrap(), 0).unwrap();
+            assert_eq!(
+                read.put(&g, &g.pin("IN").unwrap(), 1).unwrap_err().kind,
+                GPIOErrorKind::DuplicatePin
+            );
             let mut values = vec![PinValue::Inactive; 2];
             g.get_batch(read, |r, s| values[s] = r.unwrap()).unwrap();
-            assert_eq!(values, vec![PinValue::Inactive, PinValue::Active]);
+            assert_eq!(values, vec![PinValue::Active, PinValue::Inactive]);
         }),
         support::simulator(
             "edges_bounded_cancelled_waits_stale_readiness_and_release",

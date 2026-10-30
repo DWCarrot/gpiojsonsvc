@@ -1,3 +1,4 @@
+use crate::gpio::Direction;
 use crate::gpio::GPIOPin;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -11,7 +12,19 @@ pub struct SysGPIOPin {
     pub(super) inner: Weak<PinInner>,
 }
 
-impl GPIOPin for SysGPIOPin {}
+impl GPIOPin for SysGPIOPin {
+    fn readable(&self) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|inner| inner.direction == Direction::Input)
+    }
+
+    fn writable(&self) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|inner| inner.direction == Direction::Output)
+    }
+}
 
 impl PartialEq for SysGPIOPin {
     fn eq(&self, other: &Self) -> bool {
@@ -28,10 +41,37 @@ impl Hash for SysGPIOPin {
     }
 }
 
-use crate::gpio::Direction;
-
 #[derive(Debug)]
 pub(super) struct PinInner {
     pub(super) name: String,
     pub(super) direction: Direction,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PinInner;
+    use super::SysGPIOPin;
+    use crate::gpio::Direction;
+    use crate::gpio::GPIOPin;
+    use std::sync::Arc;
+
+    #[test]
+    fn capabilities_follow_inner_direction_and_expire_with_owner() {
+        for direction in [Direction::Input, Direction::Output] {
+            let inner = Arc::new(PinInner {
+                name: "pin".into(),
+                direction,
+            });
+            let pin = SysGPIOPin {
+                slot: 0,
+                offset: 0,
+                inner: Arc::downgrade(&inner),
+            };
+            assert_eq!(pin.readable(), direction == Direction::Input);
+            assert_eq!(pin.writable(), direction == Direction::Output);
+            drop(inner);
+            assert!(!pin.readable());
+            assert!(!pin.writable());
+        }
+    }
 }

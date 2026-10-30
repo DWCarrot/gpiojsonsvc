@@ -215,6 +215,7 @@ impl GPIODevice for MockGPIODevice {
                 let location = group.location(chip, e.offset);
                 let name: Arc<str> = Arc::from(e.name);
                 let pin = MockGPIOPin {
+                    direction: e.options.direction(),
                     name: Arc::downgrade(&name),
                 };
                 // Track the entry before mutating shared ownership, with no fallible gap.
@@ -299,8 +300,9 @@ impl MockGPIOGroup {
 
     fn pins(&self) -> Vec<MockGPIOPin> {
         self.inner
-            .keys()
-            .map(|name| MockGPIOPin {
+            .iter()
+            .map(|(name, entry)| MockGPIOPin {
+                direction: entry.direction,
                 name: Arc::downgrade(name),
             })
             .collect()
@@ -341,7 +343,8 @@ impl GPIOGroup for MockGPIOGroup {
     fn pin(&self, name: &str) -> GPIOResult<MockGPIOPin> {
         self.inner
             .get_key_value(name)
-            .map(|(name, _)| MockGPIOPin {
+            .map(|(name, entry)| MockGPIOPin {
+                direction: entry.direction,
                 name: Arc::downgrade(name),
             })
             .ok_or_else(|| GPIOError::new(GPIOErrorKind::UnknownPin, "lookup").pin(name))

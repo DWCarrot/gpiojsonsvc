@@ -62,17 +62,22 @@ impl<A> ChipBatch<A> {
         }
     }
 
-    fn put(&mut self, offset: u32, value: PinValue, attach: A, pin: &MockGPIOPin) {
-        if let Some(index) = self.indices.get(offset).copied() {
-            self.values[index] = value;
-            self.attachments[index] = attach;
-        } else {
-            self.indices.insert(offset, self.offsets.len());
-            self.offsets.push(offset);
-            self.values.push(value);
-            self.attachments.push(attach);
-            self.pins.push(pin.clone());
+    fn put(
+        &mut self,
+        offset: u32,
+        value: PinValue,
+        attach: A,
+        pin: &MockGPIOPin,
+    ) -> GPIOResult<()> {
+        if self.indices.get(offset).is_some() {
+            return Err(GPIOError::new(GPIOErrorKind::DuplicatePin, "batch"));
         }
+        self.indices.insert(offset, self.offsets.len());
+        self.offsets.push(offset);
+        self.values.push(value);
+        self.attachments.push(attach);
+        self.pins.push(pin.clone());
+        Ok(())
     }
 }
 
@@ -97,7 +102,7 @@ impl<A> GetOperation<A> for MockGPIOGetOperation<A> {
     fn put(&mut self, group: &Self::Group, pin: &Self::Pin, attach: A) -> GPIOResult<()> {
         owner(self.group_id, group.id)?;
         let entry = group.check_pin(pin, Direction::Input)?;
-        self.chips[entry.chip].put(entry.offset, PinValue::Inactive, attach, pin);
+        self.chips[entry.chip].put(entry.offset, PinValue::Inactive, attach, pin)?;
         Ok(())
     }
 
@@ -133,7 +138,7 @@ impl<A> SetOperation<A> for MockGPIOSetOperation<A> {
     ) -> GPIOResult<()> {
         owner(self.group_id, group.id)?;
         let entry = group.check_pin(pin, Direction::Output)?;
-        self.chips[entry.chip].put(entry.offset, value, attach, pin);
+        self.chips[entry.chip].put(entry.offset, value, attach, pin)?;
         Ok(())
     }
 

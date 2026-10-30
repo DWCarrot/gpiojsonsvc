@@ -39,22 +39,28 @@ names, including aliases. No chip/offset is inferred from spelling.
 The three operation traits have implementation-selected associated types. The
 implementations have separate concrete builders: native libgpiod integers and
 offset arrays for sys operations, and logical `PinValue` buffers for the mock.
-Only pure initialization compilation is shared. During `put`, builders group and deduplicate targets, prepare offset
+Only pure initialization compilation is shared. During `put`, builders group targets, reject duplicates, and prepare offset
 arrays and value/read buffers, with one aligned attachment per target.
 Each chip batch uses a private HashMap-backed PinOffsetMap<usize> to find an existing
 offset without scanning its vector. Vectors preserve insertion order; the index
 is used only during construction, with no extra allocations during execution.
-Repeated puts replace the previous attachment; set also replaces the value.
-Replaced attachments are dropped without a callback. The session adapter groups
-all result positions for a repeated read into one attachment, preserving protocol
-responses while GPIO calls back only once per executed unique target.
+Repeated puts return `DuplicatePin` without changing existing values or attachments.
+Rejected attachments are dropped without a callback. The session adapter attaches
+one result index per read and fills a preallocated vector in callbacks, preserving
+request order across chips. Duplicate get names fail before any read executes.
+One-pin get requests and set steps use the single-operation API; an array get
+still returns an array even when it contains only one pin. Prepared sequence steps
+store either a pin/value pair or a batch, and all steps are validated before the
+first write. `GPIOPin::readable()` and `writable()` describe the initialized mode,
+and both return false after group drop; they do not establish ownership or liveness. GPIO
+operations continue to enforce ownership and validity.
 Successful prepared real get/set execution allocates no additional Rust buffers.
 Single-pin real get/set uses stack arrays. User callbacks, mock recording, and
 error construction are outside that allocation guarantee.
 Plans are consumed once; attachments move into synchronous callbacks. Builders
 validate ownership and modes through a temporary live-group borrow at put.
 Duplicate initialization locations remain invalid; repeated writes within one
-operation use the last value. A rejected put leaves the previous plan intact. Chips
+operation are rejected. The same pin may be written in separate sequence steps. A rejected put leaves the previous plan intact. Chips
 execute in first-init-appearance order. Failure stops later chips, and earlier
 writes remain applied without rollback. Init callbacks run after every chip and
 event registration succeeds; failed acquisition releases earlier requests.

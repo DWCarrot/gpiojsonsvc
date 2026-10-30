@@ -13,9 +13,11 @@ fixture share line ownership; separately constructed fixtures remain isolated.
 
 Use the common init/get/set operation traits and `GPIOGroup::poll_events` to
 exercise callers. Pass the live group to each builder append, for example
-`op.put(&group, &pin, value, attachment)`. Repeated get/set targets replace their
-attachment; repeated sets also replace the value. Only the retained attachment
-receives a callback when that target executes. The probe provides:
+`op.put(&group, &pin, value, attachment)`. Repeated get/set targets return
+`DuplicatePin` without changing the existing attachment or value. Rejected
+attachments receive no callback. Pin `readable()` and `writable()` capabilities
+describe the initialized mode and both return false after release; GPIO operations still check
+ownership and liveness. The probe provides:
 
 - `snapshot()` — named line metadata and known logical/physical values;
 - `take_operations()` — drain the default in-memory operation recorder;

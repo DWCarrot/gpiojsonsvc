@@ -104,7 +104,7 @@ Reads initialized `input` and `trigger` pins. A request may read both modes. Out
 {"id":"get-2","action":"get","target":["GPIO1_A0","GPIO1_A2"]}
 ```
 
-A string returns one value (0 or 1). A non-empty array of pin names returns an array of values in request order, including for a one-element array. Repeated names return a value at each requested position. There is no eight-pin limit.
+A string returns one value (0 or 1). A non-empty array of pin names returns an array of values in request order, including for a one-element array. Repeated names are rejected with a session `error` before any GPIO read occurs. There is no eight-pin limit.
 
 All referenced pins must have been initialized on this connection, even if they exist in the service configuration. Init grouping does not affect reads.
 
@@ -138,7 +138,7 @@ Rules:
 - Step 0 omits `lag` or uses zero. Later steps require a positive `u32` `lag` in milliseconds, relative to the previous step.
 - Duplicate pin keys within an immediate map or a step are rejected. Pins may be written again in later steps.
 - Every step is validated and compiled before step 0 executes. Later steps can address different pins.
-- Writes are batched per chip. Multiple chips are applied sequentially; there is no atomicity or rollback guarantee across chips. A backend apply failure can leave earlier chip writes applied.
+- One-pin writes use the single GPIO operation; multi-pin writes are batched per chip. Multiple chips are applied sequentially; there is no atomicity or rollback guarantee across chips. A backend apply failure can leave earlier chip writes applied.
 - The `ok` reply follows the last applied step. An apply failure produces an `error` reply.
 - A second `set` while a sequence is running returns `a set request is already in progress`; `get` remains allowed.
 - Disconnect cancels remaining steps without a set reply; configured per-pin final values are still applied.

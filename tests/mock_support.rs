@@ -56,13 +56,17 @@ fn external_caller_can_build_operations_observe_and_inject_failure() {
         "first",
     )
     .unwrap();
-    set.put(
-        &group,
-        &group.pin("OUT").unwrap(),
-        PinValue::Active,
-        "second",
-    )
-    .unwrap();
+    assert_eq!(
+        set.put(
+            &group,
+            &group.pin("OUT").unwrap(),
+            PinValue::Inactive,
+            "second",
+        )
+        .unwrap_err()
+        .kind,
+        GPIOErrorKind::DuplicatePin
+    );
     let mut callbacks = Vec::new();
     group
         .set_batch(set, |r, a| {
@@ -70,7 +74,7 @@ fn external_caller_can_build_operations_observe_and_inject_failure() {
             callbacks.push(a);
         })
         .unwrap();
-    assert_eq!(callbacks, vec!["second"]);
+    assert_eq!(callbacks, vec!["first"]);
     probe
         .fail_next(
             FailurePoint::SetChip("chip".into()),

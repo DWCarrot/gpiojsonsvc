@@ -92,6 +92,7 @@ pub enum GPIOErrorKind {
     UnmappedPin,
     UnknownPin,
     DuplicateLocation,
+    DuplicatePin,
     WrongDevice,
     WrongGroup,
     NotReadable,

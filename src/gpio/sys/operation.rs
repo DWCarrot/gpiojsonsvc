@@ -77,16 +77,15 @@ impl<A> ChipBatch<A> {
         }
     }
 
-    fn put(&mut self, offset: u32, value: ffi::gpiod_line_value, attach: A) {
-        if let Some(index) = self.indices.get(offset).copied() {
-            self.values[index] = value;
-            self.attachments[index] = attach;
-        } else {
-            self.indices.insert(offset, self.offsets.len());
-            self.offsets.push(offset);
-            self.values.push(value);
-            self.attachments.push(attach);
+    fn put(&mut self, offset: u32, value: ffi::gpiod_line_value, attach: A) -> GPIOResult<()> {
+        if self.indices.get(offset).is_some() {
+            return Err(GPIOError::new(GPIOErrorKind::DuplicatePin, "batch"));
         }
+        self.indices.insert(offset, self.offsets.len());
+        self.offsets.push(offset);
+        self.values.push(value);
+        self.attachments.push(attach);
+        Ok(())
     }
 }
 
@@ -111,7 +110,7 @@ impl<A> GetOperation<A> for SysGPIOGetOperation<A> {
     fn put(&mut self, group: &Self::Group, pin: &Self::Pin, attach: A) -> GPIOResult<()> {
         owner(self.group_id, group.id)?;
         group.check_pin(pin, Direction::Input)?;
-        self.chips[pin.slot].put(pin.offset, encode(PinValue::Inactive), attach);
+        self.chips[pin.slot].put(pin.offset, encode(PinValue::Inactive), attach)?;
         Ok(())
     }
 
@@ -147,7 +146,7 @@ impl<A> SetOperation<A> for SysGPIOSetOperation<A> {
     ) -> GPIOResult<()> {
         owner(self.group_id, group.id)?;
         group.check_pin(pin, Direction::Output)?;
-        self.chips[pin.slot].put(pin.offset, encode(value), attach);
+        self.chips[pin.slot].put(pin.offset, encode(value), attach)?;
         Ok(())
     }
 
@@ -223,12 +222,24 @@ where
 
 #[cfg(test)]
 #[test]
-fn invalid_native_read_fails_whole_chip_and_only_latest_attachments_are_called() {
+fn invalid_native_read_fails_whole_chip_and_duplicate_preserves_attachment() {
     let mut op = SysGPIOGetOperation::new(1, 2);
-    op.chips[0].put(0, encode(PinValue::Inactive), "old");
-    op.chips[0].put(2, encode(PinValue::Inactive), "other");
-    op.chips[0].put(0, encode(PinValue::Inactive), "latest");
-    op.chips[1].put(1, encode(PinValue::Inactive), "later chip");
+    op.chips[0]
+        .put(0, encode(PinValue::Inactive), "original")
+        .unwrap();
+    op.chips[0]
+        .put(2, encode(PinValue::Inactive), "other")
+        .unwrap();
+    assert_eq!(
+        op.chips[0]
+            .put(0, encode(PinValue::Active), "duplicate")
+            .unwrap_err()
+            .kind,
+        GPIOErrorKind::DuplicatePin
+    );
+    op.chips[1]
+        .put(1, encode(PinValue::Inactive), "later chip")
+        .unwrap();
     let mut seen = Vec::new();
     let error = get(
         1,
@@ -249,5 +260,5 @@ fn invalid_native_read_fails_whole_chip_and_only_latest_attachments_are_called()
     )
     .unwrap_err();
     assert_eq!(error.kind, GPIOErrorKind::Internal);
-    assert_eq!(seen, ["latest", "other"]);
+    assert_eq!(seen, ["original", "other"]);
 }
