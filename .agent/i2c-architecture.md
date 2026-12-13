@@ -198,7 +198,7 @@ explicit later policy; aborting an async waiter alone would be misleading.
   This bounds binary payload parsing and is an explicit compatibility change
   for unusually large existing GPIO messages. No smaller GPIO pin-count limit
   is introduced. Enforce decoded byte limits before allocating backend buffers.
-- The current query collector's known issues in [docs/TODO](../docs/TODO) are
+- The current query collector's known issues in [TODO](TODO) are
   separate existing work. New I²C validation must not repeat its partial
   validation-before-I/O problem.
 - Update the debug client's canned commands/correlation for new result statuses;

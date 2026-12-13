@@ -2,7 +2,7 @@
 # Keys are the GPIO function names. Power, ground, and non-GPIO pins are omitted.
 # id values are GPIO indices: the integer header-pin keys in gpio.json.
 # They are reserved for future occupation checks across features such as I2C.
-# device paths are libgpiod chip devices; point them at mock XML files when using --mock.
+# Verify chip paths and line offsets on the target board. See docs/configuration.md.
 
 [service]
 socket = "/run/gpiojsonsvc/service.sock"

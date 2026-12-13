@@ -1,6 +1,6 @@
 # Historical intent (not the live protocol)
 
-This file is an early product sketch. Authoritative behavior is implemented in the crate and documented in `README.md`, `docs/protocol.md`, and `docs/architecture.md`.
+This file is an early product sketch. Authoritative behavior is implemented in the crate and documented in `README.md`, `docs/api/protocol.md`, `docs/api/gpio.md`, and `docs/architecture.md`.
 
 Differences that landed in the running service include: request field `action` (`init` / `get` / `set`) plus a required `id`; opaque pin strings resolved only through TOML `[pins.gpiod]`; combined pin arrays packed into `u8`; stepped `set` as a top-level array that replies `ok` after the first step; trigger `event` messages that reuse the `init` id.
 

@@ -1,6 +1,6 @@
 # Architecture proposal: one libgpiod implementation, gpio-sim for tests
 
-Updated: 2026-10-10. **Design only; feasibility passed for the agreed scope in [the feasibility report](gpio-sim-test-feasibility.md).** No implementation changes are included. The user has resolved omitted-initial semantics (unspecified value), input-injection permissions (manually run root-only cases), and stepped-set observations (concurrent value checks with generous intervals). Dedicated `final`-value tests are deferred to [TODO](../docs/TODO) and no longer block the refactor.
+Updated: 2026-10-10. **Design only; feasibility passed for the agreed scope in [the feasibility report](gpio-sim-test-feasibility.md).** No implementation changes are included. The user has resolved omitted-initial semantics (unspecified value), input-injection permissions (manually run root-only cases), and stepped-set observations (concurrent value checks with generous intervals). Dedicated `final`-value tests are deferred to [TODO](TODO) and no longer block the refactor.
 
 ## Intended structure
 
@@ -117,7 +117,7 @@ Keep the contract: apply configured finals on graceful close, then release owner
 
 The [direct C-ABI experiment](gpio-sim-release-experiment.md) confirms that both existing gpio-sim chips follow the current pull as soon as their request is released. Keeping only the chip handle open does not preserve the written value; the line request must remain alive for pre-release observation. Real hardware has no general API guarantee of either retaining the last value or restoring the pre-request value after release.
 
-**User decision on 2026-10-10:** defer dedicated `final`-value testing to [TODO](../docs/TODO), including migration of final-specific batch/broadcast cases. Preserve production final application and close ordering. Retain shutdown, socket cleanup, ownership release, and re-acquisition tests; split mixed cases to keep their non-final assertions. Existing protocol parsing/validation coverage can remain. No final-application test seam or extra observation infrastructure is required in this refactor.
+**User decision on 2026-10-10:** defer dedicated `final`-value testing to [TODO](TODO), including migration of final-specific batch/broadcast cases. Preserve production final application and close ordering. Retain shutdown, socket cleanup, ownership release, and re-acquisition tests; split mixed cases to keep their non-final assertions. Existing protocol parsing/validation coverage can remain. No final-application test seam or extra observation infrastructure is required in this refactor.
 
 For the future TODO, consider a concrete final-application method that can be checked while retaining the line request, and a pre-release recording mechanism if full close-path proof is needed. The accepted 500 ms set-step plan does not resolve this because close immediately releases the request. Retained final-only tests must be explicitly ignored with a TODO reason; removed mock-dependent cases remain tracked in the inventory. Do not count deferred coverage as passing or add a production teardown delay solely for tests.
 

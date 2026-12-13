@@ -1,15 +1,15 @@
 # Debug client
 
-`tools/debug_client.py` is a Python 3 Unix-socket client using only the standard library. It sends newline-delimited JSON and prints requests, responses, and unsolicited events. See [protocol.md](protocol.md) for wire rules and [architecture.md](architecture.md) for session behavior.
+`tools/debug_client.py` is a Python 3 Unix-socket client using only the standard library. It sends newline-delimited JSON and prints requests, responses, and unsolicited events. See the [protocol](api/protocol.md) for wire rules, the [GPIO API](api/gpio.md) for message examples, and [architecture.md](architecture.md) for session behavior.
 
 ## Start and connect
 
 ```bash
-cargo run -- --mock /path/to/gpiojsonsvc.toml
+cargo run -- /path/to/gpiojsonsvc.toml
 python3 tools/debug_client.py --socket /tmp/gpiojsonsvc.sock
 ```
 
-`--socket` defaults to `/tmp/gpiojsonsvc.sock`; `--timeout` defaults to 5 seconds. Match the socket to the service configuration. Pin names are exact `[pins.gpiod]` keys. Use `A|B` to share init parameters; quote expressions containing `|` in shell commands.
+`--socket` defaults to `/tmp/gpiojsonsvc.sock`; `--timeout` defaults to 5 seconds. Match the socket to the [service configuration](configuration.md). Pin names are exact `[pins.gpiod]` keys. Use `A|B` to share init parameters; quote expressions containing `|` in shell commands.
 
 Commands are default/`repl`, `init`, `query`, `get`, `set`, `raw`, and `script`.
 

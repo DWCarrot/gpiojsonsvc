@@ -78,7 +78,7 @@ transaction family, not every SMBus feature such as ARP, Alert, or Host Notify.
 5. Implement and verify the Linux ABI wrapper, capability checks, driver-busy
    checks, scan primitives, and error mapping.
 6. Add end-to-end tests and debug-client support; update `README.md`,
-   `docs/protocol.md`, `docs/architecture.md`, a new `docs/mock_i2c.md`, mock
+   `docs/api/protocol.md`, a new `docs/api/i2c.md`, `docs/architecture.md`, a new `docs/mock_i2c.md`, mock
    fixtures, and Rock5B examples. Document OS adapter setup and permissions.
 
 ## Acceptance checks

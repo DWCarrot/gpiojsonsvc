@@ -16,6 +16,8 @@ The GPIO facade in `src/gpio/` handles chip grouping, batches, metadata, and eve
 
 ## Configuration
 
+Follow the [configuration guide](docs/configuration.md) to create a TOML file, map board pins, and verify the running service.
+
 Discovery order:
 
 1. positional `CONFIG` path
@@ -146,7 +148,7 @@ The config's `socket` must be `/run/gpiojsonsvc/service.sock`, matching the unit
 
 ## Protocol (summary)
 
-Each request has a non-empty `id` and an `action`. `init` must succeed once per connection before `get` or `set`. For these actions, `target` uses exact configuration pin names directly; custom target bindings and the nested init `pin` field have been removed. Query uses `target: "gpio"` and an optional top-level `pin` filter and does not require init.
+Each request has a non-blank string `id` and an `action`. `init` must succeed once per connection before `get` or `set`. For these actions, `target` uses exact configuration pin names directly; custom target bindings and the nested init `pin` field have been removed. Query uses `target: "gpio"` and an optional top-level `pin` filter and does not require init.
 
 ```json
 {"id":"1","action":"init","target":{"GPIO1_B5|GPIO1_B6":{"mode":"output","initial":1,"final":0},"GPIO1_A0":{"mode":"input"}}}
@@ -171,9 +173,9 @@ a partial result. Query is also allowed during stepped sets.
 
 Successful get replies now use `status: "get_result"` instead of `pin_value`,
 with the same scalar/array `value` field. This is a breaking response-status
-change; update clients and see the migration notes in the protocol reference.
+change. See the [client migration guide](docs/migration.md).
 
-Full request and response shapes: [docs/protocol.md](docs/protocol.md). Layers and session flow: [docs/architecture.md](docs/architecture.md).
+See the [protocol](docs/api/protocol.md) for framing and session rules, the [GPIO API](docs/api/gpio.md) for request and response objects, and the [architecture overview](docs/architecture.md) for service internals.
 
 ## Debug client
 
@@ -237,4 +239,4 @@ Not implemented yet:
 - Process-wide shared-read / exclusive-write locks
 - Protocol trigger `filter`
 
-The live protocol is documented in [docs/protocol.md](docs/protocol.md). Remaining work is tracked in [docs/TODO](docs/TODO).
+The live protocol is documented in [the API reference](docs/api/protocol.md). Remaining work is tracked in [the project backlog](.agent/TODO).

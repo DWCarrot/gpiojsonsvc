@@ -634,7 +634,7 @@ another process owns the selected lines.
 
 The session query adapter combines each returned name with its configuration ID
 and constructs the protocol's ordered map. This deliberately implements the
-resolve-before-I/O behavior already tracked in `docs/TODO`: an unknown selected
+resolve-before-I/O behavior already tracked in `.agent/TODO`: an unknown selected
 key takes precedence over an earlier selected device's I/O failure. Update the
 misleading current regression test and the TODO during implementation.
 

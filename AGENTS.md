@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-`src/` contains the Rust service. The application and configuration are in `app.rs` and `config.rs`; protocol handling, session logic, scheduling, transport, and GPIO backends are organized into modules. `src/_archived/` holds older implementations. Integration tests are in `tests/`; Python debug clients and their tests are in `tools/`. Protocol, architecture, and mock chip documentation is in `docs/`. Sample Rock5B configuration and GPIO data are in `assets/rock5b/`; the systemd unit is in `systemd/`.
+`src/` contains the Rust service. The application and configuration are in `app.rs` and `config.rs`; protocol handling, session logic, scheduling, transport, and GPIO backends are organized into modules. `src/_archived/` holds older implementations. Integration tests are in `tests/`; Python debug clients and their tests are in `tools/`. Keep `docs/` for published references, usage and development guides, and the service architecture overview. Put module designs, implementation plans, research, and the backlog in `.agent/`. Sample Rock5B configuration and GPIO data are in `assets/rock5b/`; the systemd unit is in `systemd/`.
 
 ## Build, Test, and Development
 
@@ -38,4 +38,4 @@ Recent commits use short, imperative summaries, sometimes with a scope or featur
 
 ## Configuration and Protocol
 
-Configuration and protocol details are documented in `README.md` and `docs/`. Keep them and relevant sample files aligned with changes to configuration, requests, or responses. Pin keys are exact strings; do not infer chip or line identifiers from their spelling.
+Document configuration in `docs/configuration.md` and summarize it in `README.md`, shared wire rules in `docs/api/protocol.md`, and module-specific objects in `docs/api/gpio.md` or the corresponding module reference. Keep them and relevant sample files aligned with changes to configuration, requests, or responses. Pin keys are exact strings; do not infer chip or line identifiers from their spelling.

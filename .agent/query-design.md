@@ -284,7 +284,7 @@ Existing init/set/error/event responses, initialization rules, and configuration
 files keep their current behavior. Clients issuing query must understand its new
 response status; clients consuming get results must migrate from `pin_value` to
 `get_result`. Add all/single/multiple-pin query examples, pre-init query rules,
-and get-status migration notes to `docs/protocol.md` and `README.md`; document
+and get-status migration notes to `docs/api/gpio.md`, `docs/migration.md` and `README.md`; document
 collection and actual mock sharing in `docs/architecture.md`, and ownership
 semantics in `docs/mock_chip.md`.
 

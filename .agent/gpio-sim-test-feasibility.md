@@ -12,7 +12,7 @@ Research date: 2026-10-09. Scope: the current working tree, including the alread
 
 **Point 3 resolved for ordinary operations and stepped set:** use concurrent physical-value observations, preferably 500 ms between steps, and no precise wall-clock timing assertions. This checks the resulting values of each observable step; exact low-level write counts are outside this acceptance criterion.
 
-**Point 3 closed for this refactor:** the user has deferred `final`-value tests to [TODO](../docs/TODO). The observation limitation remains real, but no longer blocks the refactor. Keep production final-write behavior and ordinary teardown/release tests; omit final-value assertions from the migrated suite for now.
+**Point 3 closed for this refactor:** the user has deferred `final`-value tests to [TODO](TODO). The observation limitation remains real, but no longer blocks the refactor. Keep production final-write behavior and ordinary teardown/release tests; omit final-value assertions from the migrated suite for now.
 
 The [architecture proposal](gpio-sim-architecture.md) is viable with the accepted initial, permission, stepped-set, and final-test deferral policies. Feasibility approval is not a claim that the converted suite has been implemented or run. Deferred coverage must be reported explicitly.
 
@@ -70,7 +70,7 @@ The Linux driver’s `gpio_sim_free` restores `value_map` from `pull_map`; `gpio
 
 This is now verified using Python `ctypes` and direct libgpiod calls on both chips. The [experiment](gpio-sim-release-experiment.md) observed L→H→L with pull-down and H→L→H with pull-up. Changing the output request's bias demonstrated that release follows the **current pull**, not a saved pre-request value. Closing only the chip kept the request/value alive; releasing the request changed the value even with the chip still open.
 
-The user has chosen to defer dedicated `final`-value test migration and additions, including final-batch-specific cases, to [TODO](../docs/TODO). Do not introduce a final-application test seam, tracing facility, or teardown delay as a requirement of this refactor. Existing protocol parsing/validation tests can remain.
+The user has chosen to defer dedicated `final`-value test migration and additions, including final-batch-specific cases, to [TODO](TODO). Do not introduce a final-application test seam, tracing facility, or teardown delay as a requirement of this refactor. Existing protocol parsing/validation tests can remain.
 
 Keep smoke assertions for clean disconnect/SIGINT, socket removal, ownership release, and successful re-acquisition. Split mixed cases so their non-final assertions still run. If a final-only case remains registered, mark it explicitly ignored with a TODO reason; if its mock-dependent implementation is removed, retain its deferred disposition in this inventory. Neither treatment counts as passing final-value coverage.
 
@@ -158,7 +158,7 @@ All tests share the manually created topology. Use one cross-process advisory lo
 
 ## Named inventory
 
-Legend: **P** retain as a device-free test; **G** convert to a verified gpio-sim test; **E** needs input injection and is manually run as root (runtime ignore otherwise); **C** requires a semantic/observation change described above; **D** retire with the removed feature; **T** defer to [TODO](../docs/TODO) by user decision. A combined label means split the existing test's assertions. File headings identify the source; names are exact.
+Legend: **P** retain as a device-free test; **G** convert to a verified gpio-sim test; **E** needs input injection and is manually run as root (runtime ignore otherwise); **C** requires a semantic/observation change described above; **D** retire with the removed feature; **T** defer to [TODO](TODO) by user decision. A combined label means split the existing test's assertions. File headings identify the source; names are exact.
 
 ### `src/gpio/mock/chip.rs` (1)
 
